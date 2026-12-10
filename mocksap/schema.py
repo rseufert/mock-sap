@@ -495,6 +495,9 @@ _register(
             S("TransactionCurrency", max_length=5),
             S("MaterialGroup", max_length=9),
             S("Plant", max_length=4),
+            # LGORT, as API_SALES_ORDER_SRV publishes it on the item. Optional:
+            # when a client sends one, the delivery made from the item takes it.
+            S("StorageLocation", max_length=4, label="Storage Location"),
             S("ShippingPoint", max_length=4),
             DT("RequestedDeliveryDate"),
         ],
