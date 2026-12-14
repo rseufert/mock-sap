@@ -307,8 +307,8 @@ curl -X POST http://127.0.0.1:8000/sap/bc/rfc/BAPI_SALESORDER_CREATEFROMDAT2 \
 ```
 
 Errors arrive the way BAPIs report them — `TYPE: "E"` in the `RETURN` table with a
-message number, not an HTTP error. Unknown material, unknown customer, missing
-sold-to party and test runs (`TESTRUN: "X"`) are all modelled.
+message number, not an HTTP error, and a call that answers one has written nothing.
+Unknown material, unknown customer, missing sold-to party and test runs (`TESTRUN: "X"`) are all modelled.
 
 Available: `BAPI_SALESORDER_CREATEFROMDAT2`, `BAPI_SALESORDER_CHANGE`,
 `BAPI_SALESORDER_GETLIST`, `BAPI_SALESORDER_GETSTATUS`, `BAPI_PO_CREATE1`,
@@ -525,7 +525,7 @@ Two things about this are the point. **The HTTP status stays `201`**: the IDoc
 *was* received, a docnum *was* issued, and the failure is in the status record
 where a client has to go looking for it. And **a failed posting does nothing** -
 a `DELVRY07` that ends in `51` leaves the order's delivery status exactly where it
-was and creates no delivery, which is the entire difference between `53` and `51`.
+was and creates no delivery, for any order it names, which is the entire difference between `53` and `51`.
 
 That combination is the expensive one. A `503` is loud and retryable; an IDoc that
 is accepted and never posts looks like success from the sending side, and nobody

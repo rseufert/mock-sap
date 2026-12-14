@@ -10,6 +10,7 @@ import random
 import sqlite3
 import threading
 import uuid
+from contextlib import contextmanager
 from decimal import Decimal
 from typing import Optional
 
@@ -21,13 +22,45 @@ _keepalive = []  # holds the connection that keeps an in-memory DB alive
 _lock = threading.Lock()
 
 
+class Connection(sqlite3.Connection):
+    """A connection on which several writes can be made to stand or fall together.
+
+    Everything that writes a row here commits it, which is right for a request
+    that writes one and wrong for a document that takes several: a refused
+    second line left the first in the database (#224, #225). Inside `whole`,
+    `commit` waits for the end of it.
+    """
+
+    _open = 0
+
+    def commit(self) -> None:
+        if not self._open:
+            super().commit()
+
+    @contextmanager
+    def whole(self):
+        """Keep all of what is written inside this, or, if it raises, none."""
+        self.execute("SAVEPOINT whole")
+        self._open += 1
+        try:
+            yield self
+        except BaseException:
+            self.execute("ROLLBACK TO whole")
+            raise
+        finally:
+            self._open -= 1
+            self.execute("RELEASE whole")
+            self.commit()
+
+
 def connect(path: str) -> sqlite3.Connection:
     """Open a connection.  ``:memory:`` maps to a shared-cache memory DB so
     that every request thread sees the same data."""
     if path in (":memory:", "memory"):
-        conn = sqlite3.connect(_MEMORY_URI, uri=True, check_same_thread=False)
+        conn = sqlite3.connect(_MEMORY_URI, uri=True, check_same_thread=False,
+                               factory=Connection)
     else:
-        conn = sqlite3.connect(path, check_same_thread=False)
+        conn = sqlite3.connect(path, check_same_thread=False, factory=Connection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL" if path not in (":memory:", "memory") else "PRAGMA synchronous=OFF")
     conn.execute("PRAGMA foreign_keys=ON")
@@ -43,7 +76,8 @@ def open_database(path: str) -> sqlite3.Connection:
     """
     if path in (":memory:", "memory"):
         uri = "file:mocksap_%s?mode=memory&cache=shared" % uuid.uuid4().hex
-        conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+        conn = sqlite3.connect(uri, uri=True, check_same_thread=False,
+                               factory=Connection)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA synchronous=OFF")
         conn.execute("PRAGMA foreign_keys=ON")

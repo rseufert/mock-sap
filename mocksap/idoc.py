@@ -167,46 +167,8 @@ def parse_flat(body: bytes) -> Dict[str, str]:
     return info
 
 
-def _apply_delivery(ctx, body: bytes, docnum: str = "") -> List[dict]:
-    """Post an inbound DELVRY07 against the sales orders it references.
-
-    Each item segment carries the document it was created from (VGBEL/VGPOS)
-    and the quantity delivered, which is enough to move the order's delivery
-    status the way posting a delivery would.
-    """
-    try:
-        root = xmlbody.parse(body)
-    except ET.ParseError as exc:
-        raise NotPosted("The DELVRY is not well-formed XML: %s" % exc)
-
-    delivered: Dict[str, Dict[str, Any]] = {}
-    for element in root.iter():
-        if _local(element.tag) != "E1EDL24":
-            continue
-        values = {_local(child.tag): (child.text or "").strip() for child in element}
-        order = values.get("VGBEL", "").strip()
-        position = values.get("VGPOS", "").strip()
-        if not order or not position:
-            continue
-        try:
-            quantity = money.of(values.get("LFIMG") or values.get("LGMNG"))
-        except ValueError:
-            quantity = Decimal(0)
-        delivered.setdefault(order, {})[position] = quantity
-
-    # the delivery the IDoc describes, if it names one
-    announced = ""
-    for element in root.iter():
-        if _local(element.tag) == "E1EDL20":
-            for child in element:
-                if _local(child.tag) == "VBELN":
-                    announced = (child.text or "").strip()
-            break
-
-    if not delivered:
-        raise NotPosted("No E1EDL24 item segment names a document and position "
-                        "(VGBEL/VGPOS), so this DELVRY delivers nothing")
-
+def _deliver(ctx, delivered: Dict[str, Dict[str, Any]], announced: str) -> List[dict]:
+    """Deliver each order its positions, and say what came of each."""
     applied = []
     for order, positions in delivered.items():
         row = documents.sales_order(ctx, order)
@@ -257,6 +219,53 @@ def _apply_delivery(ctx, body: bytes, docnum: str = "") -> List[dict]:
         if created:
             entry["DELIVERY"] = created
         applied.append(entry)
+    return applied
+
+
+def _apply_delivery(ctx, body: bytes, docnum: str = "") -> List[dict]:
+    """Post an inbound DELVRY07 against the sales orders it references.
+
+    Each item segment carries the document it was created from (VGBEL/VGPOS)
+    and the quantity delivered, which is enough to move the order's delivery
+    status the way posting a delivery would.
+    """
+    try:
+        root = xmlbody.parse(body)
+    except ET.ParseError as exc:
+        raise NotPosted("The DELVRY is not well-formed XML: %s" % exc)
+
+    delivered: Dict[str, Dict[str, Any]] = {}
+    for element in root.iter():
+        if _local(element.tag) != "E1EDL24":
+            continue
+        values = {_local(child.tag): (child.text or "").strip() for child in element}
+        order = values.get("VGBEL", "").strip()
+        position = values.get("VGPOS", "").strip()
+        if not order or not position:
+            continue
+        try:
+            quantity = money.of(values.get("LFIMG") or values.get("LGMNG"))
+        except ValueError:
+            quantity = Decimal(0)
+        delivered.setdefault(order, {})[position] = quantity
+
+    # the delivery the IDoc describes, if it names one
+    announced = ""
+    for element in root.iter():
+        if _local(element.tag) == "E1EDL20":
+            for child in element:
+                if _local(child.tag) == "VBELN":
+                    announced = (child.text or "").strip()
+            break
+
+    if not delivered:
+        raise NotPosted("No E1EDL24 item segment names a document and position "
+                        "(VGBEL/VGPOS), so this DELVRY delivers nothing")
+
+    # All of it or none: an order this cannot deliver takes back the ones
+    # before it, or a corrected DELVRY would deliver those twice (#224).
+    with ctx.conn.whole():
+        applied = _deliver(ctx, delivered, announced)
     if docnum:
         outcome.file_delivery(ctx.conn, docnum, applied)
 
@@ -693,13 +702,15 @@ def _apply(ctx, info: dict, body: bytes, is_xml: bool,
     # An INVOIC is a bill: posting it owes somebody money, and that payable is
     # what a payment run later selects. A failed posting owes nobody anything.
     if mestyp.startswith("INVOIC"):
-        return _apply_invoice(ctx, body, docnum)
+        with ctx.conn.whole():
+            return _apply_invoice(ctx, body, docnum)
     # A FINSTA is the bank telling us what happened to the money. Posting it
     # clears what it paid and reopens what came back; a failed posting clears
     # nothing, because an item cleared by an IDoc that did not post would be
     # an invoice nobody can find and nobody will pay again.
     if mestyp.startswith("FINSTA"):
-        return [reconcile.apply_statement(ctx, body, docnum)]
+        with ctx.conn.whole():
+            return [reconcile.apply_statement(ctx, body, docnum)]
     return None
 
 
