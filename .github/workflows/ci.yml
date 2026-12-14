@@ -23,7 +23,8 @@ jobs:
         include:
           # 3.8 is not in the tool cache on ubuntu-latest any more
           - {os: ubuntu-22.04, python: "3.8"}
-          - {os: ubuntu-latest, python: "3.9"}
+          # nor 3.9, since ubuntu-latest became 26.04
+          - {os: ubuntu-24.04, python: "3.9"}
           - {os: ubuntu-latest, python: "3.10"}
           - {os: ubuntu-latest, python: "3.11"}
           - {os: ubuntu-latest, python: "3.12"}
