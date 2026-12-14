@@ -8,6 +8,9 @@ on:
 
 permissions:
   contents: read
+  # The changelog check reads the labels of the pull request a push to main
+  # came from. Read-only, and the narrowest scope that allows it.
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -55,9 +58,20 @@ jobs:
           python-version: "3.12"
       - run: python tools/check_docs.py
       - name: The changelog is well formed and has lost nothing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
-          BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
-          LABELS="${{ join(github.event.pull_request.labels.*.name, ',') }}"
+          # A push to main has no pull request in its event, so `no changelog`
+          # excused nothing there and turned main red (#234). Ask which pull
+          # request this commit is the merge of. If none is, or the lookup
+          # fails, there are no labels and the check is as strict as ever.
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            LABELS="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+              --jq "[.[] | select(.merge_commit_sha == \"$GITHUB_SHA\") | .labels[].name] | join(\",\")")" \
+              || LABELS=""
+          fi
           python tools/check_changelog.py ${BASE:+--base "$BASE"} --labels "$LABELS"
 
   csdl:
