@@ -21,9 +21,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # 3.8 is not in the tool cache on ubuntu-latest any more
+          # Neither 3.8 nor 3.9 is in the tool cache on ubuntu-latest any
+          # more: 3.8 went first, and 3.9 followed around 2026-11-21, which
+          # `setup-python` reports as a failure seven seconds in rather than
+          # as a missing version. Pin each one to the image that still has
+          # it, and expect 3.10 to need the same in its turn.
           - {os: ubuntu-22.04, python: "3.8"}
-          - {os: ubuntu-latest, python: "3.9"}
+          - {os: ubuntu-22.04, python: "3.9"}
           - {os: ubuntu-latest, python: "3.10"}
           - {os: ubuntu-latest, python: "3.11"}
           - {os: ubuntu-latest, python: "3.12"}
