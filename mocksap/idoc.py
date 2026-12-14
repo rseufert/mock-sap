@@ -38,9 +38,9 @@ INBOUND_STATUSES = ("53", "51", "56", "68")
 # own documentation of the field reads "use this delivery note number to find
 # the goods receipt", and what it keeps is the material document that receipt
 # posted - `RSEG-LFBNR`, `LFGJA`, `LFPOS` - not the note (#193). `001` on the
-# same segment is the purchase order, which this mock reads from `E1EDP01`'s
-# `VGBEL` instead.
+# same segment is the purchase order: `BELNR` its number, `ZEILE` its item.
 DELIVERY_NOTE = "016"
+PURCHASE_ORDER = "001"
 
 
 class NotPosted(Exception):
@@ -280,14 +280,79 @@ def _idoc_date(value: str) -> str:
     return "%s-%s-%s" % (digits[:4], digits[4:6], digits[6:])
 
 
+def _refuse_old_codes(sums, dates, items) -> None:
+    """Decline an INVOIC written with the codes this mock read before #210.
+
+    It took the gross from E1EDS01 ``010``, the net from ``011`` and the tax
+    from ``205``, the date from E1EDK03 ``026``, and a line's amount and
+    purchase order from E1EDP01 itself. SAP documents none of those. Read by
+    SAP's codes the same file is an invoice for its net amount, which would
+    post, so it is refused by name instead - with every old code it uses in
+    one text, so a client has one round of changes to make and not five.
+    """
+    def total(sumid):
+        return _money_or_none((sums.get(sumid) or {}).get("SUMME", ""))
+
+    found = []
+    if "205" in sums:
+        found.append("the tax in E1EDS01 SUMID 205 (it goes in E1EDK04 MWSBT)")
+    if total("010") and total("011") and total("010") > total("011") > 0:
+        found.append("a larger total in E1EDS01 SUMID 010 than in 011 (the "
+                     "gross goes in 011)")
+    if "026" in dates and "012" not in dates:
+        found.append("the date in E1EDK03 IDDAT 026 (it goes in 012)")
+    if any(item.get("NETWR") and not item["_amount"] for item in items):
+        found.append("a line amount only in E1EDP01 NETWR (it goes in E1EDP26 "
+                     "QUALF 003)")
+    if any(item.get("VGBEL") and not item["_order"] for item in items):
+        found.append("a purchase order only in E1EDP01 VGBEL (it goes in "
+                     "E1EDP02 QUALF 001)")
+    if found:
+        raise NotPosted("This INVOIC is not written the way SAP reads one, so "
+                        "it posts nothing. It has " + "; ".join(found))
+
+
+def _money_or_none(raw):
+    """An amount, or None for one that is not stated or is not a number.
+
+    None is not zero: an invoice that gives only its total has not claimed to
+    be tax free.
+    """
+    try:
+        return money.of(raw) if raw else None
+    except ValueError:
+        return None
+
+
+def _stated_number(raw, where):
+    """What the IDoc states there, None if it states nothing, or no posting.
+
+    A value that is there and is not a number is not a missing one. Passed
+    over, a bad tax posts an invoice as tax free and a bad total in 011 posts
+    whatever 010 holds, each with a 53.
+    """
+    if not raw:
+        return None
+    value = _money_or_none(raw)
+    if value is None:
+        raise NotPosted("%s is %s, which is not a number, so this INVOIC "
+                        "posts nothing" % (where, raw))
+    return value
+
+
 def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
     """Post an inbound INVOIC as a supplier invoice with an open payable.
 
-    The segments are the ones this mock writes on the way out, read from the
-    other side: E1EDK01 carries the currency and the terms, an E1EDKA1 with
-    PARVW ``LF`` says who billed us, E1EDK02 ``009`` is the supplier's own
-    invoice number, the E1EDS01 sums are the totals, and each E1EDP01 names
-    the purchase order it bills against.
+    The codes are the ones SAP documents for invoice verification, in
+    "Inbound Processing of IDocs Received" (#210): the gross is E1EDS01
+    ``011``, or ``010`` when there is no ``011``; the tax is E1EDK04 MWSBT,
+    one segment a rate; the document date is E1EDK03 ``012`` and the baseline
+    date ``024``; a line's amount is E1EDP26 ``003``, or ``005``; and its
+    purchase order is E1EDP02 ``001``. An E1EDKA1 with PARVW ``LF`` says who
+    billed us and E1EDK02 ``009`` is the supplier's own invoice number.
+
+    That page says nothing of the net, so the net is what the tax leaves of
+    the gross, and the lines are held to it.
     """
     try:
         root = ET.fromstring(body)
@@ -295,7 +360,7 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
         raise NotPosted("The INVOIC is not well-formed XML: %s" % exc)
 
     header, sums, partners, items = {}, {}, {}, []
-    references, dates = {}, {}
+    references, dates, taxes = {}, {}, []
     for element in root.iter():
         tag = _local(element.tag)
         values = {_local(child.tag): (child.text or "").strip()
@@ -308,56 +373,82 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
             references.setdefault(values.get("QUALF", ""), values)
         elif tag == "E1EDK03":
             dates.setdefault(values.get("IDDAT", ""), values)
+        elif tag == "E1EDK04":
+            taxes.append(values.get("MWSBT", ""))
         elif tag == "E1EDS01":
             sums[values.get("SUMID", "")] = values
         elif tag == "E1EDP01":
             item = dict(values)
+            amounts, own = {}, {}
             for child in element:
+                fields = {_local(g.tag): (g.text or "").strip()
+                          for g in child}
                 if _local(child.tag) == "E1EDP19":
                     item.setdefault("IDTNR", "")
+                elif _local(child.tag) == "E1EDP26":
+                    amounts.setdefault(fields.get("QUALF", ""),
+                                       fields.get("BETRG", ""))
                 # The item's own references. QUALF 016 is the supplier's
                 # delivery note, and SAP's word for the field is "use this
                 # delivery note number to find the goods receipt" (#193).
                 elif _local(child.tag) == "E1EDP02":
-                    fields = {_local(g.tag): (g.text or "").strip()
-                              for g in child}
-                    if fields.get("QUALF") == DELIVERY_NOTE:
-                        item["_delivery_note"] = fields.get("BELNR", "")
+                    own.setdefault(fields.get("QUALF", ""), fields)
+            item["_amount"] = amounts.get("003") or amounts.get("005") or ""
+            item["_order"] = own.get(PURCHASE_ORDER, {}).get("BELNR", "")
+            item["_order_item"] = own.get(PURCHASE_ORDER, {}).get("ZEILE", "")
+            item["_delivery_note"] = own.get(DELIVERY_NOTE, {}).get("BELNR", "")
             items.append(item)
 
     vendor = partners.get("LF") or partners.get("RS") or {}
-    supplier = (vendor.get("LIFNR") or vendor.get("PARTN") or "").strip()
+    supplier = (vendor.get("PARTN") or vendor.get("LIFNR") or "").strip()
     if not supplier:
         raise NotPosted("No E1EDKA1 segment with PARVW LF or RS names the "
                         "supplier who billed us, so there is nobody to owe")
 
-    def amount(sumid):
-        # None for a sum the IDoc does not state, which is not a sum of zero:
-        # an invoice that gives only its total has not claimed to be tax free.
-        raw = (sums.get(sumid) or {}).get("SUMME", "")
-        try:
-            return money.of(raw) if raw else None
-        except ValueError:
-            return None
+    _refuse_old_codes(sums, dates, items)
 
-    gross = amount("010")
-    net = amount("011")
-    tax = amount("205")
+    def total(sumid):
+        return _stated_number((sums.get(sumid) or {}).get("SUMME", ""),
+                              "The total in E1EDS01 SUMID %s" % sumid)
+
+    gross = total("011") or total("010")
+    stated = [_stated_number(raw, "The tax in E1EDK04 MWSBT")
+              for raw in taxes if raw]
+    tax = sum(stated) if stated else None
+    for position, item in enumerate(items, start=1):
+        _stated_number(item["_amount"],
+                       "The amount in E1EDP26 of item %d" % position)
+        _stated_number(item.get("MENGE"),
+                       "The quantity in E1EDP01 MENGE of item %d" % position)
     if not gross:
         # An invoice with no total is not an invoice: posting one would owe the
         # supplier nothing, which is indistinguishable from not posting it.
-        raise NotPosted("No E1EDS01 segment with SUMID 010 gives an invoice "
-                        "total, so this INVOIC bills nothing")
+        raise NotPosted("No E1EDS01 segment with SUMID 011 or 010 gives an "
+                        "invoice total, so this INVOIC bills nothing")
+    if gross < 0:
+        raise NotPosted("E1EDS01 gives a total of %s, and an invoice for less "
+                        "than nothing owes the supplier nothing, so this "
+                        "INVOIC posts nothing" % gross)
+    if tax is not None and tax > gross:
+        raise NotPosted("E1EDK04 MWSBT gives a tax of %s, which is more than "
+                        "the total of %s, so this INVOIC posts nothing"
+                        % (tax, gross))
 
     # Eight digits that are no day of any month - 20261345 - used to get as
     # far as the due date and fail there, with the document half written.
-    dated = _idoc_date(dates.get("026", {}).get("DATUM"))
-    try:
-        dated = documents.as_date(dated).isoformat() if dated else None
-    except ValueError:
-        raise NotPosted("E1EDK03 IDDAT 026 gives the invoice date as %s, which "
-                        "is not a date, so there is no day this INVOIC falls "
-                        "due from" % dates["026"]["DATUM"])
+    def day(iddat, name):
+        raw = dates.get(iddat, {}).get("DATUM")
+        if not raw:
+            return None
+        try:
+            return documents.as_date(_idoc_date(raw)).isoformat()
+        except ValueError:
+            raise NotPosted("E1EDK03 IDDAT %s gives the %s date as %s, which "
+                            "is not a date, so this INVOIC posts nothing"
+                            % (iddat, name, raw))
+
+    dated = day("012", "document")
+    baseline = day("024", "baseline") or dated
 
     # Resolved before the invoice is built, so an INVOIC quoting a goods
     # receipt that does not exist posts nothing at all rather than a payable
@@ -368,8 +459,7 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
         if not note:
             continue
         found = documents.receipt_for(ctx.conn, note,
-                                     item.get("VGBEL", ""),
-                                     item.get("VGPOS", ""))
+                                     item["_order"], item["_order_item"])
         if found is None:
             raise NotPosted(
                 "E1EDP02 QUALF %s on item %d gives the delivery note %s, and "
@@ -377,8 +467,8 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
                 "purchase order %s item %s under it, so there is nothing for "
                 "this invoice to bill" % (
                     DELIVERY_NOTE, position, note,
-                    item.get("VGBEL", "") or "(none)",
-                    item.get("VGPOS", "") or "(none)"))
+                    item["_order"] or "(none)",
+                    item["_order_item"] or "(none)"))
         receipts[position] = found
 
     invoice = {
@@ -387,13 +477,13 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
                       or header.get("BELNR") or ""),
         "currency": header.get("CURCY") or "EUR",
         "terms": header.get("ZTERM") or "",
-        "gross": gross, "net": net, "tax": tax,
+        "gross": gross, "net": None, "tax": tax,
         "document_date": dated,
-        "baseline_date": dated,
+        "baseline_date": baseline,
         "items": [{
-            "purchase_order": item.get("VGBEL", ""),
-            "purchase_order_item": item.get("VGPOS", ""),
-            "amount": item.get("NETWR") or None,
+            "purchase_order": item["_order"],
+            "purchase_order_item": item["_order_item"],
+            "amount": item["_amount"] or None,
             "quantity": item.get("MENGE") or 0,
             "unit": item.get("MENEE", ""),
             "text": item.get("KTEXT", ""),
@@ -409,8 +499,8 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
     except documents.Unbalanced as unbalanced:
         # FI writes no document that does not balance, and the IDoc is where
         # the supplier's arithmetic arrives to be found out.
-        raise NotPosted("%s, so this INVOIC posts nothing (E1EDS01 SUMID 010, "
-                        "011 and 205; E1EDP01 NETWR)" % unbalanced.message)
+        raise NotPosted("%s, so this INVOIC posts nothing (E1EDS01 SUMID 011, "
+                        "E1EDK04 MWSBT, E1EDP26 QUALF 003)" % unbalanced.message)
     gross_text = money.text(posted["gross"], money.CURRENCY_SCALE)
     applied = [{
         "SUPPLIERINVOICE": posted["supplier_invoice"],

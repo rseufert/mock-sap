@@ -48,18 +48,20 @@ def invoic(reference="SUP-GR-0001", supplier="1000009", gross="1190.00",
         '<E1EDK01 SEGMENT="1"><CURCY>EUR</CURCY><ZTERM>NT30</ZTERM>'
         "<BELNR>%s</BELNR><BSART>INVO</BSART></E1EDK01>"
         '<E1EDK02 SEGMENT="1"><QUALF>009</QUALF><BELNR>%s</BELNR></E1EDK02>'
-        '<E1EDK03 SEGMENT="1"><IDDAT>026</IDDAT><DATUM>%s</DATUM></E1EDK03>'
+        '<E1EDK03 SEGMENT="1"><IDDAT>012</IDDAT><DATUM>%s</DATUM></E1EDK03>'
         '<E1EDKA1 SEGMENT="1"><PARVW>LF</PARVW><PARTN>%s</PARTN>'
         "<LIFNR>%s</LIFNR></E1EDKA1>"
+        '<E1EDK04 SEGMENT="1"><MWSKZ>V1</MWSKZ><MWSBT>%s</MWSBT></E1EDK04>'
         '<E1EDP01 SEGMENT="1"><POSEX>000010</POSEX><MENGE>10.000</MENGE>'
-        "<MENEE>PC</MENEE><NETWR>%s</NETWR><VGBEL>%s</VGBEL>"
-        "<VGPOS>%s</VGPOS>%s</E1EDP01>"
-        '<E1EDS01 SEGMENT="1"><SUMID>010</SUMID><SUMME>%s</SUMME></E1EDS01>'
+        "<MENEE>PC</MENEE>"
+        '<E1EDP02 SEGMENT="1"><QUALF>001</QUALF><BELNR>%s</BELNR>'
+        "<ZEILE>%s</ZEILE></E1EDP02>%s"
+        '<E1EDP26 SEGMENT="1"><QUALF>003</QUALF><BETRG>%s</BETRG></E1EDP26>'
+        "</E1EDP01>"
         '<E1EDS01 SEGMENT="1"><SUMID>011</SUMID><SUMME>%s</SUMME></E1EDS01>'
-        '<E1EDS01 SEGMENT="1"><SUMID>205</SUMID><SUMME>%s</SUMME></E1EDS01>'
         "</IDOC></INVOIC02>"
-    ) % (reference, reference, date, supplier, supplier, net,
-         purchase_order, position, quoted, gross, net, tax)
+    ) % (reference, reference, date, supplier, supplier, tax,
+         purchase_order, position, quoted, net, gross)
 
 
 class GoodsReceiptCase(MockServerCase):
