@@ -6,9 +6,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from support import MockServerCase
+
 import mocksap
 from mocksap import xmlbody
-from support import MockServerCase
 
 ENTITIES = '<!DOCTYPE d [<!ENTITY a "4500000001">]>'
 DELVRY = ('<DELVRY07><IDOC BEGIN="1"><EDI_DC40 SEGMENT="1"><IDOCTYP>DELVRY07</IDOCTYP>'
