@@ -432,6 +432,20 @@ class TestTheCodesSapReads(SupplierInvoiceCase):
                 self.assertIn("abc", receipt["STATUS_TEXT"])
         self.assertEqual(len(self.invoices()), before)
 
+    def test_a_tax_below_zero_is_not_posted(self):
+        """It balances: 1190.00 owed, 1380.00 expensed, and 190.00 of credit."""
+        before = len(self.invoices())
+        body = invoic(reference="SUP-TAX-BELOW", tax="-190.00").replace(self.LINE, "")
+        receipt = self.send(body=body)
+        self.assertEqual(receipt["STATUS"], "51", receipt)
+        self.assertIn("a tax of -190", receipt["STATUS_TEXT"])
+        self.assertEqual(len(self.invoices()), before)
+
+    def test_a_total_of_zero_is_not_called_missing(self):
+        receipt = self.send(body=invoic(gross="0.00", net="0.00", tax="0.00"))
+        self.assertEqual(receipt["STATUS"], "51", receipt)
+        self.assertIn("above zero", receipt["STATUS_TEXT"])
+
     def test_a_total_below_zero_is_refused_for_being_one(self):
         """Not for a 010 the file does not have, which is what it used to say."""
         net = self.GROSS.replace("011", "010").replace("1190.00", "1000.00")
