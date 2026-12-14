@@ -441,6 +441,16 @@ class TestTheCodesSapReads(SupplierInvoiceCase):
         self.assertIn("a tax of -190", receipt["STATUS_TEXT"])
         self.assertEqual(len(self.invoices()), before)
 
+    def test_a_tax_below_zero_is_not_posted_when_the_lines_agree(self):
+        """1250.00 less 103.13 is 1146.87, so only the mock's own rule stops it."""
+        before = len(self.invoices())
+        receipt = self.send(reference="SUP-TAX-LINES", net="1250.00",
+                            tax="-103.13", gross="1146.87")
+        self.assertEqual(receipt["STATUS"], "51", receipt)
+        self.assertIn("a tax of -103.13, and this mock does not post a tax "
+                      "below zero", receipt["STATUS_TEXT"])
+        self.assertEqual(len(self.invoices()), before)
+
     def test_a_total_of_zero_is_not_called_missing(self):
         receipt = self.send(body=invoic(gross="0.00", net="0.00", tax="0.00"))
         self.assertEqual(receipt["STATUS"], "51", receipt)

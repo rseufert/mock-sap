@@ -479,11 +479,11 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
                         "than nothing owes the supplier nothing, so this "
                         "INVOIC posts nothing" % gross)
     if tax is not None and tax < 0:
-        # It balances, by making the net larger than the total, so nothing
-        # further on would notice.
-        raise NotPosted("E1EDK04 MWSBT gives a tax of %s, and a tax below zero "
-                        "would make the net more than the total of %s, so this "
-                        "INVOIC posts nothing" % (tax, gross))
+        # This mock's choice: SAP's page does not mention one. The lines and
+        # the tax can still come to the total, so no balance check stops it.
+        raise NotPosted("E1EDK04 MWSBT gives a tax of %s, and this mock does "
+                        "not post a tax below zero, so this INVOIC posts "
+                        "nothing" % tax)
     if tax is not None and tax > gross:
         raise NotPosted("E1EDK04 MWSBT gives a tax of %s, which is more than "
                         "the total of %s, so this INVOIC posts nothing"
