@@ -7,6 +7,7 @@ and can generate outbound ORDERS05 XML from a stored sales order.
 from __future__ import annotations
 
 import datetime as _dt
+import re
 import threading
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
@@ -340,6 +341,50 @@ def _stated_number(raw, where):
     return value
 
 
+def _net_days(terms):
+    """The net payment days E1EDK18 states, or None when it states no terms.
+
+    SAP copies the terms from E1EDK18 when any of its segments holds days or a
+    percentage (#215): QUALF ``003`` TAGE is the net deadline, and ``001`` and
+    ``002`` are the cash discounts. An invoice that gives only those is due
+    when the last of them ends. That last rule is how FI works out a due date,
+    from general knowledge; SAP's page on the IDoc does not say it, and it has
+    not been checked against a real system.
+
+    A ``003`` of 0 beside discount days counts as no ``003``, on purpose. The
+    page copies TAGE to RBKP-ZBD3T, a number, and a number field that was sent
+    0 holds what one that was sent nothing holds. So the discount days answer,
+    by the rule above. With no discount days either, 0 is due at once.
+
+    The discounts themselves are read to be checked and then not kept: nothing
+    a supplier invoice or its open item publishes has a place for one.
+    """
+    for qualf, values in terms.items():
+        if qualf not in ("001", "002", "003") and (values.get("TAGE")
+                                                   or values.get("PRZNT")):
+            # Passed over, it would be the fault of #215 again: terms that
+            # were stated, and an invoice due at once.
+            raise NotPosted("E1EDK18 gives days or a percentage under QUALF %s, "
+                            "and terms are read under 001, 002 and 003, so "
+                            "this INVOIC posts nothing" % (qualf or "(none)"))
+    stated, days = False, {}
+    for qualf in ("003", "002", "001"):
+        values = terms.get(qualf, {})
+        percent = _stated_number(values.get("PRZNT"),
+                                 "The discount in E1EDK18 QUALF %s PRZNT" % qualf)
+        raw = values.get("TAGE")
+        if raw and not re.match(r"[0-9]{1,3}$", raw):
+            # Three digits is what RBKP-ZBD3T holds.
+            raise NotPosted("The days in E1EDK18 QUALF %s TAGE are %s, which "
+                            "is not a whole number of days from 0 to 999, so "
+                            "this INVOIC posts nothing" % (qualf, raw))
+        stated = stated or bool(raw) or percent is not None
+        days[qualf] = int(raw or 0)
+    if not stated:
+        return None
+    return days["003"] or days["002"] or days["001"]
+
+
 def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
     """Post an inbound INVOIC as a supplier invoice with an open payable.
 
@@ -348,7 +393,9 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
     ``011``, or ``010`` when there is no ``011``; the tax is E1EDK04 MWSBT,
     one segment a rate; the document date is E1EDK03 ``012`` and the baseline
     date ``024``; a line's amount is E1EDP26 ``003``, or ``005``; and its
-    purchase order is E1EDP02 ``001``. An E1EDKA1 with PARVW ``LF`` says who
+    purchase order is E1EDP02 ``001``. The net payment days are E1EDK18 ``003``;
+    E1EDK01 ZTERM, which is not on that page, still gives the terms of an
+    invoice with no E1EDK18 values (#215). An E1EDKA1 with PARVW ``LF`` says who
     billed us and E1EDK02 ``009`` is the supplier's own invoice number.
 
     That page says nothing of the net, so the net is what the tax leaves of
@@ -360,7 +407,7 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
         raise NotPosted("The INVOIC is not well-formed XML: %s" % exc)
 
     header, sums, partners, items = {}, {}, {}, []
-    references, dates, taxes = {}, {}, []
+    references, dates, taxes, terms = {}, {}, [], {}
     for element in root.iter():
         tag = _local(element.tag)
         values = {_local(child.tag): (child.text or "").strip()
@@ -375,6 +422,8 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
             dates.setdefault(values.get("IDDAT", ""), values)
         elif tag == "E1EDK04":
             taxes.append(values.get("MWSBT", ""))
+        elif tag == "E1EDK18":
+            terms.setdefault(values.get("QUALF", ""), values)
         elif tag == "E1EDS01":
             sums[values.get("SUMID", "")] = values
         elif tag == "E1EDP01":
@@ -424,11 +473,17 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
         # An invoice with no total is not an invoice: posting one would owe the
         # supplier nothing, which is indistinguishable from not posting it.
         raise NotPosted("No E1EDS01 segment with SUMID 011 or 010 gives an "
-                        "invoice total, so this INVOIC bills nothing")
+                        "invoice total above zero, so this INVOIC bills nothing")
     if gross < 0:
         raise NotPosted("E1EDS01 gives a total of %s, and an invoice for less "
                         "than nothing owes the supplier nothing, so this "
                         "INVOIC posts nothing" % gross)
+    if tax is not None and tax < 0:
+        # This mock's choice: SAP's page does not mention one. The lines and
+        # the tax can still come to the total, so no balance check stops it.
+        raise NotPosted("E1EDK04 MWSBT gives a tax of %s, and this mock does "
+                        "not post a tax below zero, so this INVOIC posts "
+                        "nothing" % tax)
     if tax is not None and tax > gross:
         raise NotPosted("E1EDK04 MWSBT gives a tax of %s, which is more than "
                         "the total of %s, so this INVOIC posts nothing"
@@ -477,6 +532,7 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
                       or header.get("BELNR") or ""),
         "currency": header.get("CURCY") or "EUR",
         "terms": header.get("ZTERM") or "",
+        "net_payment_days": _net_days(terms),
         "gross": gross, "net": None, "tax": tax,
         "document_date": dated,
         "baseline_date": baseline,

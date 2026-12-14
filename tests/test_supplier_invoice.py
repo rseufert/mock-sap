@@ -7,6 +7,7 @@ payable is what a payment run selects, pays and clears.
 from __future__ import annotations
 
 import unittest
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from support import MockServerCase
@@ -431,6 +432,30 @@ class TestTheCodesSapReads(SupplierInvoiceCase):
                 self.assertIn("abc", receipt["STATUS_TEXT"])
         self.assertEqual(len(self.invoices()), before)
 
+    def test_a_tax_below_zero_is_not_posted(self):
+        """It balances: 1190.00 owed, 1380.00 expensed, and 190.00 of credit."""
+        before = len(self.invoices())
+        body = invoic(reference="SUP-TAX-BELOW", tax="-190.00").replace(self.LINE, "")
+        receipt = self.send(body=body)
+        self.assertEqual(receipt["STATUS"], "51", receipt)
+        self.assertIn("a tax of -190", receipt["STATUS_TEXT"])
+        self.assertEqual(len(self.invoices()), before)
+
+    def test_a_tax_below_zero_is_not_posted_when_the_lines_agree(self):
+        """1250.00 less 103.13 is 1146.87, so only the mock's own rule stops it."""
+        before = len(self.invoices())
+        receipt = self.send(reference="SUP-TAX-LINES", net="1250.00",
+                            tax="-103.13", gross="1146.87")
+        self.assertEqual(receipt["STATUS"], "51", receipt)
+        self.assertIn("a tax of -103.13, and this mock does not post a tax "
+                      "below zero", receipt["STATUS_TEXT"])
+        self.assertEqual(len(self.invoices()), before)
+
+    def test_a_total_of_zero_is_not_called_missing(self):
+        receipt = self.send(body=invoic(gross="0.00", net="0.00", tax="0.00"))
+        self.assertEqual(receipt["STATUS"], "51", receipt)
+        self.assertIn("above zero", receipt["STATUS_TEXT"])
+
     def test_a_total_below_zero_is_refused_for_being_one(self):
         """Not for a 010 the file does not have, which is what it used to say."""
         net = self.GROSS.replace("011", "010").replace("1190.00", "1000.00")
@@ -447,6 +472,104 @@ class TestTheCodesSapReads(SupplierInvoiceCase):
     def test_rs_names_the_supplier_as_lf_does(self):
         invoice = self.posted("SUP-RS", ("<PARVW>LF</PARVW>", "<PARVW>RS</PARVW>"))
         self.assertEqual(invoice["InvoicingParty"], "1000009")
+
+
+class TestTheTermsSapReads(SupplierInvoiceCase):
+    """E1EDK18, which an invoice built to SAP's page has and ZTERM is not (#215).
+
+    The due date is read off the open item, because that is what a payment run
+    selects by: 30 days posted as none is a supplier paid a month early.
+    """
+
+    def terms(self, qualf, days=None, percent=None):
+        return '<E1EDK18 SEGMENT="1"><QUALF>%s</QUALF>%s%s</E1EDK18>' % (
+            qualf, "" if days is None else "<TAGE>%s</TAGE>" % days,
+            "" if percent is None else "<PRZNT>%s</PRZNT>" % percent)
+
+    def sent(self, *segments, **kw):
+        kw.setdefault("terms", "")
+        return self.send(body=invoic(**kw).replace(
+            "<E1EDKA1", "".join(segments) + "<E1EDKA1"))
+
+    def due(self, *segments, **kw):
+        """(key, net days, due date) of the one payable this posts."""
+        receipt = self.sent(*segments, **kw)
+        self.assertEqual(receipt["STATUS"], "53", receipt)
+        applied = receipt["APPLIED"][0]
+        _, _, body = self.get(
+            SRV + "/A_SupplierInvoice(SupplierInvoice='%s',FiscalYear='%s')"
+            "?$format=json" % (applied["SUPPLIERINVOICE"], applied["FISCALYEAR"]))
+        _, _, items = self.get(
+            CUBE + "?$filter=AccountingDocument%%20eq%%20'%s'&$format=json"
+            % applied["ACCOUNTINGDOCUMENT"])
+        [payable] = [row for row in items["d"]["results"] if row["Supplier"]]
+        self.assertEqual(payable["PaymentTerms"], body["d"]["PaymentTerms"])
+        stamp = int(payable["NetDueDate"][len("/Date("):-len(")/")])
+        return (body["d"]["PaymentTerms"], body["d"]["NetPaymentDays"],
+                datetime.fromtimestamp(stamp / 1000, timezone.utc).strftime("%Y%m%d"))
+
+    def test_003_is_the_net_days_and_gives_no_key(self):
+        self.assertEqual(self.due(self.terms("003", "30")), ("", 30, "20261026"))
+
+    def test_days_no_key_stands_for_are_kept_as_they_are(self):
+        self.assertEqual(self.due(self.terms("003", "37")), ("", 37, "20261102"))
+
+    def test_zterm_alone_is_unchanged(self):
+        self.assertEqual(self.due(terms="NT30"), ("NT30", 30, "20261026"))
+
+    def test_the_segment_beats_the_key_and_the_key_is_kept(self):
+        self.assertEqual(self.due(self.terms("003", "45"), terms="NT30"),
+                         ("NT30", 45, "20261110"))
+        self.assertEqual(self.due(self.terms("003", "0"), terms="NT30"),
+                         ("NT30", 0, "20260926"))
+
+    def test_segments_with_no_values_leave_the_key_to_answer(self):
+        self.assertEqual(self.due(self.terms("001"), self.terms("003"),
+                                  terms="NT30"), ("NT30", 30, "20261026"))
+
+    def test_the_net_deadline_is_the_last_one_stated(self):
+        first, second = self.terms("001", "10", "3"), self.terms("002", "20", "2")
+        self.assertEqual(self.due(first, second, self.terms("003", "30"))[1:],
+                         (30, "20261026"))
+        self.assertEqual(self.due(first, second)[1:], (20, "20261016"))
+        self.assertEqual(self.due(first)[1:], (10, "20261006"))
+
+    def test_a_net_deadline_of_0_beside_a_discount_is_no_deadline(self):
+        """A number field sent 0 holds what one sent nothing holds."""
+        zero = self.terms("003", "0")
+        self.assertEqual(self.due(zero)[1:], (0, "20260926"))
+        self.assertEqual(self.due(zero, self.terms("001", "10", "2"))[1:],
+                         (10, "20261006"))
+        self.assertEqual(self.due(zero, self.terms("002", "20"))[1:],
+                         (20, "20261016"))
+
+    def test_a_segment_that_is_only_text_is_passed_over(self):
+        """SAP's page gives 004 a text, STOCK TRANSPORT ORDER, and no days."""
+        text = ('<E1EDK18 SEGMENT="1"><QUALF>004</QUALF>'
+                "<ZTERM_TXT>STOCK TRANSPORT ORDER</ZTERM_TXT></E1EDK18>")
+        self.assertEqual(self.due(text, self.terms("003", "30"))[1:], (30, "20261026"))
+
+    def test_the_days_count_from_the_baseline_date(self):
+        baseline = ('<E1EDK03 SEGMENT="1"><IDDAT>024</IDDAT>'
+                    "<DATUM>20261001</DATUM></E1EDK03>")
+        self.assertEqual(self.due(baseline, self.terms("003", "30"))[2], "20261031")
+
+    def test_terms_that_cannot_be_read_are_refused_by_name(self):
+        before = len(self.invoices())
+        for segment, said in ((self.terms("003", "abc"), "QUALF 003 TAGE"),
+                              (self.terms("003", "-5"), "QUALF 003 TAGE"),
+                              (self.terms("003", "1000"), "QUALF 003 TAGE"),
+                              (self.terms("002", "1.5"), "QUALF 002 TAGE"),
+                              (self.terms("001", "10", "two"), "QUALF 001 PRZNT"),
+                              (self.terms("", "30"), "QUALF (none)"),
+                              (self.terms("005", None, "2"), "QUALF 005"),
+                              (self.terms("003", "30") + self.terms("004", "30"),
+                               "QUALF 004")):
+            with self.subTest(segment):
+                receipt = self.sent(segment, terms="NT30")
+                self.assertEqual(receipt["STATUS"], "51", receipt)
+                self.assertIn(said, receipt["STATUS_TEXT"])
+        self.assertEqual(len(self.invoices()), before)
 
 
 class TestTheCodesThisMockUsedToRead(SupplierInvoiceCase):
