@@ -491,6 +491,10 @@ holds the key only if the file gave one: 30 days from `E1EDK18` are 30 days, not
 discount days, `001` or `002`, is due when the last of them ends, and so is one
 whose `003` is 0: SAP keeps the days as a number, where 0 and nothing are the
 same. That rule is not on SAP's page and has not been checked on a real system.
+A `003` of 0 beside a `ZTERM` key and no discount is due at once, and keeps the
+key. Zeros in front of the days are not counted, so `0030` is 30. Days that are
+not a whole number from 0 to 999, a percentage that is not from 0 to 100, and one
+`QUALF` given twice with different values are each status `51`.
 
 The mock does not follow that page everywhere. A supplier's cash discount is
 checked and not kept, because nothing here publishes one. SAP reads the vendor's

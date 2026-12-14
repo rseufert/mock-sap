@@ -543,6 +543,21 @@ class TestTheTermsSapReads(SupplierInvoiceCase):
         self.assertEqual(self.due(zero, self.terms("002", "20"))[1:],
                          (20, "20261016"))
 
+    def test_the_last_discount_is_the_larger_one_and_not_the_second(self):
+        self.assertEqual(self.due(self.terms("001", "30", "2"),
+                                  self.terms("002", "14", "1"))[1:],
+                         (30, "20261026"))
+
+    def test_days_padded_with_zeros_are_the_same_days(self):
+        self.assertEqual(self.due(self.terms("003", "0030"))[1:], (30, "20261026"))
+        self.assertEqual(self.due(self.terms("003", "00000030"))[1:],
+                         (30, "20261026"))
+
+    def test_the_same_terms_twice_are_the_terms(self):
+        """Padded or not, and an empty segment in front says nothing."""
+        self.assertEqual(self.due(self.terms("003"), self.terms("003", "30"),
+                                  self.terms("003", "030"))[1:], (30, "20261026"))
+
     def test_a_segment_that_is_only_text_is_passed_over(self):
         """SAP's page gives 004 a text, STOCK TRANSPORT ORDER, and no days."""
         text = ('<E1EDK18 SEGMENT="1"><QUALF>004</QUALF>'
@@ -561,6 +576,13 @@ class TestTheTermsSapReads(SupplierInvoiceCase):
                               (self.terms("003", "1000"), "QUALF 003 TAGE"),
                               (self.terms("002", "1.5"), "QUALF 002 TAGE"),
                               (self.terms("001", "10", "two"), "QUALF 001 PRZNT"),
+                              (self.terms("003", "00001000"), "QUALF 003 TAGE"),
+                              (self.terms("001", "10", "-2"), "from 0 to 100"),
+                              (self.terms("001", "10", "150"), "from 0 to 100"),
+                              (self.terms("003", "30") + self.terms("003", "60"),
+                               "QUALF 003 TAGE twice, as 30 and as 60"),
+                              (self.terms("001", "10", "2") + self.terms("001", "10", "3"),
+                               "QUALF 001 PRZNT twice"),
                               (self.terms("", "30"), "QUALF (none)"),
                               (self.terms("005", None, "2"), "QUALF 005"),
                               (self.terms("003", "30") + self.terms("004", "30"),

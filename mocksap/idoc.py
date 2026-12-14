@@ -356,33 +356,52 @@ def _net_days(terms):
     0 holds what one that was sent nothing holds. So the discount days answer,
     by the rule above. With no discount days either, 0 is due at once.
 
+    Beside a ZTERM key the stated 0 does stand, and the invoice is due at once
+    and keeps its key: a segment with a value in it is one the page reads.
+
     The discounts themselves are read to be checked and then not kept: nothing
     a supplier invoice or its open item publishes has a place for one.
+
+    ``terms`` is a list, because a file can give one QUALF twice. The page does
+    not say which would win, so two that differ are refused.
     """
-    for qualf, values in terms.items():
-        if qualf not in ("001", "002", "003") and (values.get("TAGE")
-                                                   or values.get("PRZNT")):
+    days, stated = {}, {}
+    for values in terms:
+        qualf = values.get("QUALF", "")
+        raw, percent = values.get("TAGE"), values.get("PRZNT")
+        if not (raw or percent):
+            continue
+        if qualf not in ("001", "002", "003"):
             # Passed over, it would be the fault of #215 again: terms that
             # were stated, and an invoice due at once.
             raise NotPosted("E1EDK18 gives days or a percentage under QUALF %s, "
                             "and terms are read under 001, 002 and 003, so "
                             "this INVOIC posts nothing" % (qualf or "(none)"))
-    stated, days = False, {}
-    for qualf in ("003", "002", "001"):
-        values = terms.get(qualf, {})
-        percent = _stated_number(values.get("PRZNT"),
+        percent = _stated_number(percent,
                                  "The discount in E1EDK18 QUALF %s PRZNT" % qualf)
-        raw = values.get("TAGE")
-        if raw and not re.match(r"[0-9]{1,3}$", raw):
-            # Three digits is what RBKP-ZBD3T holds.
+        if percent is not None and not 0 <= percent <= 100:
+            raise NotPosted("The discount in E1EDK18 QUALF %s PRZNT is %s, which "
+                            "is not a percentage from 0 to 100, so this INVOIC "
+                            "posts nothing" % (qualf, values["PRZNT"]))
+        if raw and not re.match(r"0*[0-9]{1,3}$", raw):
+            # Three digits is what RBKP-ZBD3T holds. A sender may pad the
+            # field, so zeros in front are not counted.
             raise NotPosted("The days in E1EDK18 QUALF %s TAGE are %s, which "
                             "is not a whole number of days from 0 to 999, so "
                             "this INVOIC posts nothing" % (qualf, raw))
-        stated = stated or bool(raw) or percent is not None
-        days[qualf] = int(raw or 0)
+        for field, value in (("TAGE", int(raw) if raw else None),
+                             ("PRZNT", percent)):
+            if value is None:
+                continue
+            if stated.setdefault((qualf, field), value) != value:
+                raise NotPosted("E1EDK18 gives QUALF %s %s twice, as %s and as "
+                                "%s, so this INVOIC posts nothing"
+                                % (qualf, field, stated[qualf, field], value))
+        if raw:
+            days[qualf] = int(raw)
     if not stated:
         return None
-    return days["003"] or days["002"] or days["001"]
+    return days.get("003") or max(days.get("001", 0), days.get("002", 0))
 
 
 def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
@@ -407,7 +426,7 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
         raise NotPosted("The INVOIC is not well-formed XML: %s" % exc)
 
     header, sums, partners, items = {}, {}, {}, []
-    references, dates, taxes, terms = {}, {}, [], {}
+    references, dates, taxes, terms = {}, {}, [], []
     for element in root.iter():
         tag = _local(element.tag)
         values = {_local(child.tag): (child.text or "").strip()
@@ -423,7 +442,7 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
         elif tag == "E1EDK04":
             taxes.append(values.get("MWSBT", ""))
         elif tag == "E1EDK18":
-            terms.setdefault(values.get("QUALF", ""), values)
+            terms.append(values)
         elif tag == "E1EDS01":
             sums[values.get("SUMID", "")] = values
         elif tag == "E1EDP01":
