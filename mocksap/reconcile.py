@@ -91,14 +91,24 @@ def _goes_on(text: str) -> bool:
 
     A letter or a digit is. So is a hyphen, slash or underscore with one
     behind it: `2026-1` is not what `2026-1-B` names. A full stop joins only
-    two digits, so `Nr.4711` names 4711. A wrap is looked through, because
-    `2026-1` at the end of a full line and `2` on the next may be `2026-12`.
+    two digits, so `Nr.4711` names 4711.
+
+    A wrap may have cut the number or have fallen on the space behind it, which
+    is not in the file then. `2026-1` at the end of a full line and `2` on the
+    next may be `2026-12`, so a digit goes on; a letter is the next word.
     """
+    wrapped = text[:1] == WRAPPED
     text = text.replace(WRAPPED, "")
     if text[:1].isalnum():
-        return True
+        return text[:1].isdigit() or not wrapped
     return (text[:1] in ("-", "/", "_") and text[1:2].isalnum()
             or text[:1] == "." and text[1:2].isdigit())
+
+
+# A word of letters and a slash, in front of a number, says what the number is:
+# a bank writes `/INV/4711` for an invoice. With a digit in it, `2026/4711`, it
+# is part of the number.
+_LABEL = re.compile(r"(?:^|[^\w\-.])[^\W\d_]+/$")
 
 
 def _named_in(reference: str, note: str, between: str) -> bool:
@@ -112,6 +122,8 @@ def _named_in(reference: str, note: str, between: str) -> bool:
         before, after = note[:found.start()], note[found.end(1):]
         # A full stop joins two digits, and here one of them is our own.
         if not found.group(1)[0].isdigit() and before[-1:] == ".":
+            before = ""
+        if _LABEL.search(before[-40:]):
             before = ""
         if not found.group(1)[-1].isdigit() and after[:1] == ".":
             after = ""

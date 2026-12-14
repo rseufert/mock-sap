@@ -543,14 +543,16 @@ class TestANoteNamesAWholeNumber(StatementCase):
     def test_a_longer_number_that_is_not_open_clears_nothing(self):
         self.bill("2031-1", "1190.00")
         for note in ("Rent 2031-12", "Rent 12031-1", "Rent 2031-1-B", "Rent 2031-1/2",
-                     "Rent RE-2031-1", "Rent 2031-1.5", "Rent A2031-1"):
+                     "Rent RE-2031-1", "Rent 2031-1.5", "Rent A2031-1",
+                     "Rent 5/2031-1", "Rent A-B/2031-1"):
             applied = self.pay(note)
             self.assertEqual(applied["CLEARED"], [], note)
             self.assertIn("no open item quotes", applied["UNPROCESSED"][0]["REASON"])
 
     def test_punctuation_around_a_number_is_not_part_of_it(self):
         for n, note in enumerate(("Rent %s.", "Rent (%s)", "Rent %s, thank you",
-                                  "Rent: %s", "Rent Nr.%s", "%s", "Rent %s - October")):
+                                  "Rent: %s", "Rent Nr.%s", "%s", "Rent %s - October",
+                                  "/INV/%s", "INV/%s//October")):
             number = "2032-%d" % (n + 1)
             invoice = self.bill(number, "1190.00")
             self.assertCleared(self.pay(note % number), invoice)
@@ -562,6 +564,12 @@ class TestANoteNamesAWholeNumber(StatementCase):
         longer = self.bill("2033-12", "1190.00")
         self.assertCleared(self.pay(note), longer)
         self.assertCleared(self.pay("x" * 63 + " 2033-1"), shorter)
+
+    def test_a_wrap_that_fell_on_the_space_beside_a_number(self):
+        ends = self.bill("2040-1", "1190.00")
+        self.assertCleared(self.pay("x" * 63 + " 2040-1thank you"), ends)
+        starts = self.bill("2040-2", "1190.00")
+        self.assertCleared(self.pay("x" * 62 + " invoice2040-2 thank you"), starts)
 
     def test_a_number_typed_with_a_space_in_it_is_still_found(self):
         invoice = self.bill("SPACED-9001", "1190.00")

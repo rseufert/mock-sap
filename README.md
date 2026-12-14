@@ -957,13 +957,14 @@ own: a bank that named the document it paid is believed, and the note to payee
 is not read. A line carrying no structured reference is matched on its note
 instead. A bank wraps the note at 70 characters wherever it falls, so a number
 is found across the wrap, and one with a space inside it, `SUP- 9001`, is found
-when the note names nothing else. Reading the note *as well* matched `INV-1` to
+when the note names no other open invoice. Reading the note *as well* matched `INV-1` to
 a line that said `INV-10`, because the shorter number is inside the longer one.
 
 **A note has to name the whole number.** `INV-1` is not named by `INV-10`,
 `INV-1-B` or `INV-1/2`: a letter or digit against it, or behind a hyphen, slash
 or underscore, is part of the number. Other punctuation is not, so `Nr.4711`
-and `(4711)` name `4711`. A note naming two open invoices of one supplier, on a
+and `(4711)` name `4711`, and neither is a word and a slash in front of it, as
+in a bank's own `/INV/4711`. A note naming two open invoices of one supplier, on a
 line for the amount of either, clears neither, unless a payment run's claim
 says which.
 
