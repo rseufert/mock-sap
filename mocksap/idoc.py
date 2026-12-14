@@ -324,6 +324,22 @@ def _money_or_none(raw):
         return None
 
 
+def _stated_number(raw, where):
+    """What the IDoc states there, None if it states nothing, or no posting.
+
+    A value that is there and is not a number is not a missing one. Passed
+    over, a bad tax posts an invoice as tax free and a bad total in 011 posts
+    whatever 010 holds, each with a 53.
+    """
+    if not raw:
+        return None
+    value = _money_or_none(raw)
+    if value is None:
+        raise NotPosted("%s is %s, which is not a number, so this INVOIC "
+                        "posts nothing" % (where, raw))
+    return value
+
+
 def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
     """Post an inbound INVOIC as a supplier invoice with an open payable.
 
@@ -391,14 +407,19 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
 
     _refuse_old_codes(sums, dates, items)
 
-    gross = (_money_or_none((sums.get("011") or {}).get("SUMME", ""))
-             or _money_or_none((sums.get("010") or {}).get("SUMME", "")))
-    stated = [raw for raw in taxes if raw]
-    for raw in stated:
-        if _money_or_none(raw) is None:
-            raise NotPosted("E1EDK04 MWSBT gives the tax as %s, which is not "
-                            "an amount, so this INVOIC posts nothing" % raw)
-    tax = sum(_money_or_none(raw) for raw in stated) if stated else None
+    def total(sumid):
+        return _stated_number((sums.get(sumid) or {}).get("SUMME", ""),
+                              "The total in E1EDS01 SUMID %s" % sumid)
+
+    gross = total("011") or total("010")
+    stated = [_stated_number(raw, "The tax in E1EDK04 MWSBT")
+              for raw in taxes if raw]
+    tax = sum(stated) if stated else None
+    for position, item in enumerate(items, start=1):
+        _stated_number(item["_amount"],
+                       "The amount in E1EDP26 of item %d" % position)
+        _stated_number(item.get("MENGE"),
+                       "The quantity in E1EDP01 MENGE of item %d" % position)
     if not gross:
         # An invoice with no total is not an invoice: posting one would owe the
         # supplier nothing, which is indistinguishable from not posting it.
@@ -412,14 +433,15 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
     # Eight digits that are no day of any month - 20261345 - used to get as
     # far as the due date and fail there, with the document half written.
     def day(iddat, name):
-        given = _idoc_date(dates.get(iddat, {}).get("DATUM"))
+        raw = dates.get(iddat, {}).get("DATUM")
+        if not raw:
+            return None
         try:
-            return documents.as_date(given).isoformat() if given else None
+            return documents.as_date(_idoc_date(raw)).isoformat()
         except ValueError:
             raise NotPosted("E1EDK03 IDDAT %s gives the %s date as %s, which "
-                            "is not a date, so there is no day this INVOIC "
-                            "falls due from"
-                            % (iddat, name, dates[iddat]["DATUM"]))
+                            "is not a date, so this INVOIC posts nothing"
+                            % (iddat, name, raw))
 
     dated = day("012", "document")
     baseline = day("024", "baseline") or dated

@@ -400,12 +400,36 @@ class TestTheCodesSapReads(SupplierInvoiceCase):
         self.assertEqual(receipt["STATUS"], "51", receipt)
         self.assertIn("1200.00", receipt["STATUS_TEXT"])
 
-    def test_a_tax_that_is_no_amount_is_refused_by_name(self):
-        """Dropped, it would post as an invoice with no tax."""
-        body = invoic(reference="SUP-BAD-TAX", tax="abc").replace(self.LINE, "")
-        receipt = self.send(body=body)
-        self.assertEqual(receipt["STATUS"], "51", receipt)
-        self.assertIn("abc", receipt["STATUS_TEXT"])
+    def test_a_stated_value_that_cannot_be_read_is_not_a_missing_one(self):
+        """Each is refused by name. Passed over, the first two would post as
+        tax free and at one rate of two, the third at its net amount, and the
+        dates as the day it was sent: all with a 53.
+        """
+        net = self.GROSS.replace("011", "010").replace("1190.00", "1000.00")
+        tax = '<E1EDK04 SEGMENT="1"><MWSKZ>V1</MWSKZ><MWSBT>190.00</MWSBT></E1EDK04>'
+        bad_tax = tax.replace("190.00", "abc")
+        baseline = self.DATE.replace("012", "024")
+        before = len(self.invoices())
+        for said, changes in (
+                ("MWSBT", ((tax, bad_tax), (self.LINE, ""))),
+                ("MWSBT", ((tax, tax + bad_tax),)),
+                ("SUMID 011", ((self.GROSS, self.GROSS.replace("1190.00", "abc") + net),
+                               (tax, ""))),
+                ("SUMID 010", ((self.GROSS, net.replace("1000.00", "abc")),)),
+                ("E1EDP26 of item 1", ((self.LINE, self.LINE.replace("1000.00", "abc")),)),
+                ("MENGE of item 1", (("<MENGE>10.000</MENGE>", "<MENGE>abc</MENGE>"),)),
+                ("IDDAT 012", ((self.DATE, self.DATE.replace("20260926", "abc")),)),
+                ("IDDAT 024", ((self.DATE, self.DATE + baseline.replace("20260926", "abc")),))):
+            with self.subTest(said, changes=changes):
+                body = invoic(reference="SUP-UNREADABLE")
+                for old, new in changes:
+                    self.assertEqual(body.count(old), 1, old)
+                    body = body.replace(old, new)
+                receipt = self.send(body=body)
+                self.assertEqual(receipt["STATUS"], "51", receipt)
+                self.assertIn(said, receipt["STATUS_TEXT"])
+                self.assertIn("abc", receipt["STATUS_TEXT"])
+        self.assertEqual(len(self.invoices()), before)
 
     def test_rs_names_the_supplier_as_lf_does(self):
         invoice = self.posted("SUP-RS", ("<PARVW>LF</PARVW>", "<PARVW>RS</PARVW>"))
