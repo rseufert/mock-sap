@@ -17,7 +17,7 @@ into a dated section here.
 
 | Consumer | How it takes a release | Run against this release |
 | --- | --- | --- |
-| mock-acme | `test` extra floors on a minor, and a nightly job installs `main` | yes - its #65 passes on 3.8.20 and 3.14.7; **released 0.7.0 does not work**, see below |
+| mock-acme | `test` extra floors on a minor, and a nightly job installs `main` | yes - its #65 passes on 3.8.20 and 3.14.7; **three modules of released 0.7.0 do not**, see below |
 | mock-films | pins an exact version, compares captured wire output byte for byte | no - it pins 0.21.0 and moves with mock-acme's next release |
 
 This release reads an inbound `INVOIC` the way SAP documents it.
@@ -74,12 +74,18 @@ rather than to quietly put something else in its place.
   `205` at all. The two refusals are different doors, and only a file already
   written in the new codes meets this one.
 
-**If you drive this mock from mock-acme, you need its next release.**
-mock-acme 0.7.0 does not work against this: 70 failures and 55 errors,
-because it writes the old codes. Its change is mock-acme#65, which passes
-against this commit on Python 3.8.20 and 3.14.7 - 321 tests, 6 skipped, and
-its ACH payment run besides - and it ships as mock-acme 0.8.0. Its nightly
-job installs this mock's `main` and will be red until that merges.
+**If you post invoices from mock-acme, you need its next release.** Three of
+its modules write the old codes in 0.7.0: `invoice_check`, and `e_invoice`
+and `procure_to_pay`, which post through it. Every invoice they send is
+status `51`, reported as not posted with this mock's reason, and **not tried
+again** - the invoice is taken from the mailbox and not kept for the next
+run. Paying, order to cash, remittance and the rest work as before.
+
+The change is mock-acme#65, which passes against this commit on Python
+3.8.20 and 3.14.7 - 321 tests, 6 skipped, and its ACH payment run besides.
+It ships as mock-acme 0.8.0 and needs mock-sap 0.23.0, so move both
+together. Its nightly job installs this mock's `main` and will be red until
+that merges.
 
 **Outbound is unchanged.** `POST /sap/bc/idoc/generate` still writes the old
 codes, because SAP's page covers inbound only and the outbound side needs its
