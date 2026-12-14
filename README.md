@@ -475,18 +475,26 @@ in [Inbound Processing of IDocs Received](https://help.sap.com/saphelp_sfin100/h
 | Tax | `E1EDK04` `MWSBT`, one segment for each rate |
 | Document date | `E1EDK03` `IDDAT` `012` |
 | Baseline date for payment | `E1EDK03` `IDDAT` `024`, or the document date |
+| Net payment days | `E1EDK18` `QUALF` `003` `TAGE` |
 | Who billed you | `E1EDKA1` `PARVW` `LF` or `RS`, `PARTN` and then `LIFNR` |
 | The supplier's invoice number | `E1EDK02` `QUALF` `009` |
 | A line's amount | `E1EDP26` `QUALF` `003`, then `005` |
 | A line's purchase order | `E1EDP02` `QUALF` `001`: `BELNR` and `ZEILE` |
 | A line's delivery note | `E1EDP02` `QUALF` `016` |
 
-The mock does not follow that page everywhere. It takes the payment terms from
-`E1EDK01` `ZTERM`, which the page does not have: SAP takes them from `E1EDK18`,
-which is not read here, so an invoice that gives its terms only there is due at
-once. The company code (`PARVW` `RE`) and the tax code (`E1EDK04` `MWSKZ`) are
-not read either, though the page lists both as mandatory, and nor are the tax
-code and material of a line.
+**Payment terms have a second way in.** `E1EDK01` `ZTERM`, a key such as `NT30`,
+is not on SAP's page, and the mock still takes it when no `E1EDK18` states days
+or a percentage. When one does, its days decide the due date, and `PaymentTerms`
+holds the key only if the file gave one: 30 days from `E1EDK18` are 30 days, not
+`NT30`. An invoice with only discount days, `001` or `002`, is due when the last
+of them ends.
+
+The mock does not follow that page everywhere. A supplier's cash discount is
+checked and not kept, because nothing here publishes one. SAP reads the vendor's
+own terms when `E1EDK18` is there and empty, and the mock has none to read. The
+company code (`PARVW` `RE`) and the tax code (`E1EDK04` `MWSKZ`) are not read,
+though the page lists both as mandatory, and nor are the tax code and material
+of a line.
 
 An `INVOIC` that does not add up is declined the same way. The total less the tax
 is the net, and when every `E1EDP01` states an amount the lines must come to it;
