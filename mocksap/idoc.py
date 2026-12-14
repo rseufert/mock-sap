@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
-from . import clock, db, documents, money, outcome, reconcile, store
+from . import clock, db, documents, money, outcome, reconcile, store, xmlbody
 from .odata import SapError, whole_number
 from .schema import ENTITY_TYPES
 
@@ -140,7 +140,7 @@ def _local(tag: str) -> str:
 
 def parse_xml(body: bytes) -> Dict[str, str]:
     try:
-        root = ET.fromstring(body)
+        root = xmlbody.parse(body)
     except ET.ParseError as exc:
         raise SapError("The IDoc is not well-formed XML: %s" % exc, 400)
     info = {"idoctyp": _local(root.tag), "mestyp": "", "segments": 0, "direction": "2"}
@@ -175,7 +175,7 @@ def _apply_delivery(ctx, body: bytes, docnum: str = "") -> List[dict]:
     status the way posting a delivery would.
     """
     try:
-        root = ET.fromstring(body)
+        root = xmlbody.parse(body)
     except ET.ParseError as exc:
         raise NotPosted("The DELVRY is not well-formed XML: %s" % exc)
 
@@ -421,7 +421,7 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
     the gross, and the lines are held to it.
     """
     try:
-        root = ET.fromstring(body)
+        root = xmlbody.parse(body)
     except ET.ParseError as exc:
         raise NotPosted("The INVOIC is not well-formed XML: %s" % exc)
 

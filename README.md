@@ -1489,6 +1489,7 @@ mocksap/bapi.py       BAPI/RFC functions, JSON and SOAP transports
 mocksap/documents.py  creating deliveries, invoices and journal entries
 mocksap/money.py      amounts as decimals: the scale, and rounding a half up
 mocksap/bank.py       IBAN and BIC checks, and the accounts the seed builds
+mocksap/xmlbody.py    parsing inbound XML, and refusing a DTD
 mocksap/statement.py  reading a FINSTA01 bank statement, and checking its sums
 mocksap/reconcile.py  matching a statement to the open items it pays
 mocksap/outcome.py    what posting an IDoc decided, kept so a read can say

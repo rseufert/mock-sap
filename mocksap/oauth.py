@@ -17,7 +17,7 @@ from typing import Dict, List, Optional
 from urllib.parse import parse_qsl
 from xml.etree import ElementTree as ET
 
-from . import clock
+from . import clock, xmlbody
 
 CLIENT_CREDENTIALS = "client_credentials"
 PASSWORD = "password"
@@ -250,7 +250,9 @@ def _name_id(assertion: str) -> Optional[str]:
                    lambda v: v.encode("utf-8")):
         try:
             xml = decode(raw)
-            root = ET.fromstring(xml)
+            root = xmlbody.parse(xml)
+        except xmlbody.CarriesDTD as exc:
+            raise OAuthError("invalid_grant", exc.message)
         except (binascii.Error, ValueError, ET.ParseError):
             continue
         for element in root.iter():

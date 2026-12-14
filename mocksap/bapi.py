@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
-from . import clock, db, documents, money, store
+from . import clock, db, documents, money, store, xmlbody
 from .odata import SapError, whole_number
 from .schema import ENTITY_TYPES
 
@@ -1223,7 +1223,7 @@ def _xml_to_value(elem):
 def parse_soap(body: bytes):
     """Return (function_name, params) from a SOAP envelope."""
     try:
-        root = ET.fromstring(body)
+        root = xmlbody.parse(body)
     except ET.ParseError as exc:
         raise SapError("The SOAP request is not well-formed XML: %s" % exc, 400)
     body_elem = None

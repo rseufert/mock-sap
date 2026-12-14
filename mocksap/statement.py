@@ -73,6 +73,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Dict, List, Optional
 from xml.etree import ElementTree as ET
 
+from . import xmlbody
 from .odata import SapError
 
 OPENING, OPENING_INTERIM = "019", "020"
@@ -167,7 +168,7 @@ def _control(root) -> Dict[str, str]:
 def parse(body: bytes) -> dict:
     """A FINSTA01 as a statement, or raise SapError if it is not one."""
     try:
-        root = ET.fromstring(body)
+        root = xmlbody.parse(body)
     except ET.ParseError as exc:
         # A flat-file FINSTA01 needs every segment's fixed-width layout, which
         # this mock does not have; refuse it by name rather than misread it.
