@@ -29,8 +29,8 @@ jobs:
           - {os: ubuntu-latest, python: "3.11"}
           - {os: ubuntu-latest, python: "3.12"}
           - {os: ubuntu-latest, python: "3.13"}
-          - {os: macos-latest, python: "3.12"}
           - {os: windows-latest, python: "3.12"}
+          # macOS is in macos.yml, every night
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

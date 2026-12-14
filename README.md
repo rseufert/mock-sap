@@ -1428,8 +1428,8 @@ surface: `test_metadata`, `test_odata_read`, `test_odata_write`, `test_odata_v4`
 `test_documents`, `test_oauth`, `test_messages`, `test_operations` and `test_auth`,
 over the shared harness in `tests/support.py`.
 
-CI runs them on Python 3.8-3.13 across Linux, macOS and Windows, and additionally
-checks that `examples/demo.sh`, the packaged wheel and the Docker image still work,
+CI runs them on Python 3.8-3.13 on Linux and on Windows, and every night on macOS.
+It also checks that `examples/demo.sh`, the packaged wheel and the Docker image still work,
 and that every file in the repository is accounted for in
 [docs/FILES.md](docs/FILES.md):
 
@@ -1491,7 +1491,7 @@ examples/             the curl tour and a dependency-free Python client
 docs/                 ARCHITECTURE.md and FILES.md
 CHANGELOG.md          what each release changed
 CONTRIBUTING.md       how to work on the project
-.github/workflows/    ci.yml (tests, examples, wheel, image) and publish.yml
+.github/workflows/    ci.yml (tests, examples, wheel, image), macos.yml and publish.yml
 ```
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how a request flows through
