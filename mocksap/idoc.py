@@ -297,7 +297,7 @@ def _refuse_old_codes(sums, dates, items) -> None:
     found = []
     if "205" in sums:
         found.append("the tax in E1EDS01 SUMID 205 (it goes in E1EDK04 MWSBT)")
-    if (total("010") or 0) > (total("011") or total("010") or 0):
+    if total("010") and total("011") and total("010") > total("011") > 0:
         found.append("a larger total in E1EDS01 SUMID 010 than in 011 (the "
                      "gross goes in 011)")
     if "026" in dates and "012" not in dates:
@@ -460,6 +460,10 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
         # supplier nothing, which is indistinguishable from not posting it.
         raise NotPosted("No E1EDS01 segment with SUMID 011 or 010 gives an "
                         "invoice total, so this INVOIC bills nothing")
+    if gross < 0:
+        raise NotPosted("E1EDS01 gives a total of %s, and an invoice for less "
+                        "than nothing owes the supplier nothing, so this "
+                        "INVOIC posts nothing" % gross)
     if tax is not None and tax > gross:
         raise NotPosted("E1EDK04 MWSBT gives a tax of %s, which is more than "
                         "the total of %s, so this INVOIC posts nothing"
