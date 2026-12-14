@@ -17,8 +17,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A pull request that changes only Markdown skips the jobs below that say
+  # `if:`, and runs the tests on one Python (`test-docs`), because some tests
+  # read the documents. Everything else runs everything, and so does every
+  # push to main. The checkout is the merge of the pull request into its base,
+  # so the difference from its first parent is what the pull request changes.
+  scope:
+    name: what the change touches
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.files.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - id: files
+        name: Is it only documentation?
+        run: |
+          set -eu
+          DOCS_ONLY=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            CHANGED="$(git diff --name-only --no-renames HEAD^1 HEAD)"
+            echo "$CHANGED"
+            if [ -n "$CHANGED" ] && ! echo "$CHANGED" | grep -qv '\.md$'; then
+              DOCS_ONLY=true
+            fi
+          fi
+          echo "docs_only=$DOCS_ONLY" | tee -a "$GITHUB_OUTPUT"
+
   test:
     name: tests (py${{ matrix.python }} on ${{ matrix.os }})
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -39,6 +69,21 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
+      - name: Byte-compile every module
+        run: python -m compileall -q mocksap tests examples
+      - name: Run the test suite
+        run: python -m unittest discover -s tests -v
+
+  test-docs:
+    name: tests, for a change to documents only
+    needs: scope
+    if: needs.scope.outputs.docs_only == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
       - name: Byte-compile every module
         run: python -m compileall -q mocksap tests examples
       - name: Run the test suite
@@ -76,6 +121,8 @@ jobs:
 
   csdl:
     name: "served $metadata is valid CSDL"
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -98,6 +145,8 @@ jobs:
 
   smoke:
     name: documented examples still work
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -150,6 +199,8 @@ jobs:
 
   docker:
     name: container image
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -177,20 +228,30 @@ jobs:
     # never reports, so every pull request becomes permanently unmergeable with
     # no way round it from the pull request side. Change the ruleset first; see
     # docs/GITHUB.md.
-    needs: [test, docs, csdl, smoke, package, docker]
+    needs: [scope, test, test-docs, docs, csdl, smoke, package, docker]
     # Without always(), a failed dependency skips this job rather than failing
     # it, and a skipped check is not a red one.
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Every job this release depends on succeeded
+      - name: Every job this change calls for succeeded
+        env:
+          RESULTS: ${{ toJSON(needs) }}
         run: |
           set -eu
-          results="${{ join(needs.*.result, ' ') }}"
-          echo "results: $results"
-          for result in $results; do
-            case "$result" in
-              success) ;;
-              *) echo "a job did not succeed ($result); see the run" >&2; exit 1 ;;
-            esac
-          done
+          echo "$RESULTS"
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["RESULTS"])
+          # What the change leaves out is skipped, exactly that, and everything
+          # else succeeded. Anything skipped for another reason is a failure.
+          docs_only = needs["scope"]["outputs"].get("docs_only") == "true"
+          left_out = {"test", "csdl", "smoke", "docker"} if docs_only else {"test-docs"}
+          bad = {name: job["result"] for name, job in needs.items()
+                 if job["result"] != ("skipped" if name in left_out else "success")}
+          if bad:
+              sys.exit("not passed: %s" % ", ".join(
+                  "%s %s" % pair for pair in sorted(bad.items())))
+          print("documentation only" if docs_only else "everything",
+                "ran, and all of it succeeded")
+          PY
