@@ -139,7 +139,9 @@ def create_delivery(ctx, order, lines: List[Tuple[Any, Any]]) -> str:
             "DeliveryDocumentItemText": item["SalesOrderItemText"],
             "ActualDeliveredQtyInOrderQtyUnit": quantity,
             "OrderQuantityUnit": item["RequestedQuantityUnit"],
-            "Plant": item["Plant"], "StorageLocation": "1710",
+            # The order item's storage location when it has one, as SAP copies
+            # LGORT into the delivery item; otherwise the mock's default.
+            "Plant": item["Plant"], "StorageLocation": item["StorageLocation"] or "1710",
             "ReferenceSDDocument": order["SalesOrder"],
             "ReferenceSDDocumentItem": item["SalesOrderItem"],
             "ItemGrossWeight": quantity, "ItemWeightUnit": "KG",

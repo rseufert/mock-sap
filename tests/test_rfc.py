@@ -79,6 +79,38 @@ class TestRfc(MockServerCase):
         self.assertEqual(status, 500)
         self.assertIn("Fault", raw.decode())
 
+
+class TestTheStorageLocationOfAnOrderItem(MockServerCase):
+    """STORE_LOC, which the OData item calls StorageLocation (#222)."""
+
+    def call(self, function, body):
+        status, _, answer = self.request("POST", "/sap/bc/rfc/" + function,
+                                         headers=self.csrf_token(), body=body)
+        self.assertEqual(status, 200, answer)
+        self.assertNotIn("E", [m["TYPE"] for m in answer["RETURN"]], answer)
+        return answer
+
+    def location(self, order):
+        return self.get("/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrderItem"
+                        "(SalesOrder='%s',SalesOrderItem='000010')?$format=json"
+                        % order)[2]["d"]["StorageLocation"]
+
+    def test_an_order_is_created_and_changed_with_one(self):
+        order = self.call("BAPI_SALESORDER_CREATEFROMDAT2", {
+            "ORDER_HEADER_IN": {"DOC_TYPE": "OR", "SALES_ORG": "1710"},
+            "ORDER_PARTNERS": [{"PARTN_ROLE": "AG", "PARTN_NUMB": "1000001"}],
+            "ORDER_ITEMS_IN": [{"ITM_NUMBER": "000010", "MATERIAL": "TG11",
+                                "REQ_QTY": "1", "STORE_LOC": "0002"}]})["SALESDOCUMENT"]
+        self.assertEqual(self.location(order), "0002")
+
+        self.call("BAPI_SALESORDER_CHANGE", {
+            "SALESDOCUMENT": order, "ORDER_HEADER_INX": {"UPDATEFLAG": "U"},
+            "ORDER_ITEM_IN": [{"ITM_NUMBER": "000010", "STORE_LOC": "0003"}],
+            "ORDER_ITEM_INX": [{"ITM_NUMBER": "000010", "UPDATEFLAG": "U",
+                                "STORE_LOC": "X"}]})
+        self.assertEqual(self.location(order), "0003")
+
+
 class TestBapiBusinessErrors(MockServerCase):
     """A valid call that fails for a business reason: 200, with E in RETURN."""
 

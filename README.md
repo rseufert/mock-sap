@@ -1354,7 +1354,8 @@ mock-sap [--host 127.0.0.1] [--port 8000] [--db :memory:|path.db] [--client 100]
          [-q] [--version]
 ```
 
-`--db mock.db` keeps data across restarts; the default in-memory system starts fresh
+`--db mock.db` keeps data across restarts, and a file from an older version gets the
+columns it lacks when the mock starts; the default in-memory system starts fresh
 every time. `--auth` turns on HTTP basic authentication with a NetWeaver realm, and
 `--oauth` turns on bearer tokens.
 `--require-if-match` makes the mock refuse to modify a concurrency-controlled entity
@@ -1427,7 +1428,7 @@ python3 tests/test_batch.py                # one surface
 
 Every test runs over real HTTP against a running mock, split by
 surface: `test_metadata`, `test_odata_read`, `test_odata_write`, `test_odata_v4`,
-`test_apply`, `test_delta`, `test_annotations`, `test_v2_annotations`,
+`test_apply`, `test_db_file`, `test_delta`, `test_annotations`, `test_v2_annotations`,
 `test_complex`, `test_links`, `test_etag`, `test_batch`, `test_rfc`, `test_idoc`,
 `test_documents`, `test_oauth`, `test_messages`, `test_operations` and `test_auth`,
 over the shared harness in `tests/support.py`.

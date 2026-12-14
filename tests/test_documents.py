@@ -140,6 +140,41 @@ class TestDeliveryCreation(DocumentCase):
         _, _, after = self.get(SRV + "/A_SalesOrder('%s')?$format=json" % order["SalesOrder"])
         self.assertEqual(after["d"]["OverallDeliveryStatus"], "C")
 
+    def test_an_item_keeps_its_storage_location_and_the_delivery_takes_it(self):
+        order = self.fresh_order(StorageLocation="0002")
+        item = order["to_Item"]["results"][0]
+        self.assertEqual(item["StorageLocation"], "0002")
+
+        _, _, read = self.get(SRV + "/A_SalesOrderItem(SalesOrder='%s',SalesOrderItem='%s')"
+                              "?$format=json" % (order["SalesOrder"], item["SalesOrderItem"]))
+        self.assertEqual(read["d"]["StorageLocation"], "0002", "returned on read")
+        _, _, found = self.get(SRV + "/A_SalesOrderItem?$format=json&$filter=" + quote(
+            "SalesOrder eq '%s' and StorageLocation eq '0002'" % order["SalesOrder"]))
+        self.assertEqual(len(found["d"]["results"]), 1, "filterable")
+
+        delivery = self.deliver(order, item, "4")["DELIVERY"]
+        _, _, lines = self.get(DELIVERIES + "/A_OutbDeliveryHeader('%s')/to_DeliveryDocumentItem"
+                               "?$format=json" % delivery)
+        self.assertEqual(lines["d"]["results"][0]["StorageLocation"], "0002")
+
+    def test_an_item_without_a_storage_location_delivers_from_the_default(self):
+        order = self.fresh_order()
+        item = order["to_Item"]["results"][0]
+        self.assertEqual(item["StorageLocation"], "", "unset, as SAP returns an empty string field")
+        delivery = self.deliver(order, item, "4")["DELIVERY"]
+        _, _, lines = self.get(DELIVERIES + "/A_OutbDeliveryHeader('%s')/to_DeliveryDocumentItem"
+                               "?$format=json" % delivery)
+        self.assertEqual(lines["d"]["results"][0]["StorageLocation"], "1710")
+
+    def test_a_storage_location_longer_than_four_is_refused(self):
+        status, _, body = self.request("POST", SRV + "/A_SalesOrder", headers=self.csrf_token(), body={
+            "SalesOrderType": "OR", "SalesOrganization": "1710", "SoldToParty": "1000001",
+            "DistributionChannel": "10", "OrganizationDivision": "00", "TransactionCurrency": "EUR",
+            "to_Item": [{"Material": "TG11", "RequestedQuantity": "1", "RequestedQuantityUnit": "PC",
+                         "StorageLocation": "00021"}]})
+        self.assertEqual(status, 400)
+        self.assertIn("StorageLocation", body["error"]["message"]["value"])
+
     def test_a_partial_delivery_leaves_the_order_partly_delivered(self):
         order = self.fresh_order(quantity="10")
         item = order["to_Item"]["results"][0]
