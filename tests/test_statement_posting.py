@@ -571,6 +571,20 @@ class TestANoteNamesAWholeNumber(StatementCase):
         starts = self.bill("2040-2", "1190.00")
         self.assertCleared(self.pay("x" * 62 + " invoice2040-2 thank you"), starts)
 
+    def test_a_wrap_inside_a_label_in_front_of_a_number(self):
+        for n, width in enumerate((63, 64, 65, 66), 1):    # `/I` to `/INV/` on the first line
+            number = "2043-%d" % n
+            invoice = self.bill(number, "1190.00")
+            self.assertCleared(self.pay("x" * width + " /INV/%s paid" % number), invoice)
+        for n, end in enumerate((" Kunde 12345", " 12-"), 5):
+            number = "2043-%d" % n
+            invoice = self.bill(number, "1190.00")
+            self.assertCleared(self.pay("x" * (70 - len(end)) + end + "INV/%s paid" % number),
+                               invoice)
+        for end in (" 2026/", " INV2/"):
+            self.bill("2044", "1190.00")
+            self.assertEqual(self.pay("x" * (70 - len(end)) + end + "2044 paid")["CLEARED"], [])
+
     def test_a_number_typed_with_a_space_in_it_is_still_found(self):
         invoice = self.bill("SPACED-9001", "1190.00")
         self.assertCleared(self.pay("Rent SPACED- 9001 October"), invoice)
