@@ -51,8 +51,8 @@ python3 -m mocksap --port 8000        # it is already runnable
 python3 -m unittest discover -s tests -v
 ```
 
-Python 3.8 or newer. CI runs the suite on 3.8 through 3.13 across Linux, macOS
-and Windows, so avoid syntax newer than 3.8.
+Python 3.8 or newer. CI runs the suite on 3.8 through 3.13 on Linux, and on
+Windows; `macos.yml` runs it on macOS every night. So avoid syntax newer than 3.8.
 
 Useful while working:
 
