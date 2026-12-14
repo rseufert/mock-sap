@@ -400,6 +400,17 @@ class TestTheCodesSapReads(SupplierInvoiceCase):
         self.assertEqual(receipt["STATUS"], "51", receipt)
         self.assertIn("1200.00", receipt["STATUS_TEXT"])
 
+    def test_a_tax_that_is_no_amount_is_refused_by_name(self):
+        """Dropped, it would post as an invoice with no tax."""
+        body = invoic(reference="SUP-BAD-TAX", tax="abc").replace(self.LINE, "")
+        receipt = self.send(body=body)
+        self.assertEqual(receipt["STATUS"], "51", receipt)
+        self.assertIn("abc", receipt["STATUS_TEXT"])
+
+    def test_rs_names_the_supplier_as_lf_does(self):
+        invoice = self.posted("SUP-RS", ("<PARVW>LF</PARVW>", "<PARVW>RS</PARVW>"))
+        self.assertEqual(invoice["InvoicingParty"], "1000009")
+
 
 class TestTheCodesThisMockUsedToRead(SupplierInvoiceCase):
     """Refused by name, because read SAP's way they are another invoice."""

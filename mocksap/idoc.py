@@ -358,7 +358,7 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
         elif tag == "E1EDK03":
             dates.setdefault(values.get("IDDAT", ""), values)
         elif tag == "E1EDK04":
-            taxes.append(_money_or_none(values.get("MWSBT", "")))
+            taxes.append(values.get("MWSBT", ""))
         elif tag == "E1EDS01":
             sums[values.get("SUMID", "")] = values
         elif tag == "E1EDP01":
@@ -393,8 +393,12 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
 
     gross = (_money_or_none((sums.get("011") or {}).get("SUMME", ""))
              or _money_or_none((sums.get("010") or {}).get("SUMME", "")))
-    stated = [tax for tax in taxes if tax is not None]
-    tax = sum(stated) if stated else None
+    stated = [raw for raw in taxes if raw]
+    for raw in stated:
+        if _money_or_none(raw) is None:
+            raise NotPosted("E1EDK04 MWSBT gives the tax as %s, which is not "
+                            "an amount, so this INVOIC posts nothing" % raw)
+    tax = sum(_money_or_none(raw) for raw in stated) if stated else None
     if not gross:
         # An invoice with no total is not an invoice: posting one would owe the
         # supplier nothing, which is indistinguishable from not posting it.

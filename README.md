@@ -475,14 +475,14 @@ in [Inbound Processing of IDocs Received](https://help.sap.com/saphelp_sfin100/h
 | Tax | `E1EDK04` `MWSBT`, one segment for each rate |
 | Document date | `E1EDK03` `IDDAT` `012` |
 | Baseline date for payment | `E1EDK03` `IDDAT` `024`, or the document date |
-| Who billed you | `E1EDKA1` `PARVW` `LF`, `PARTN` and then `LIFNR` |
+| Who billed you | `E1EDKA1` `PARVW` `LF` or `RS`, `PARTN` and then `LIFNR` |
 | The supplier's invoice number | `E1EDK02` `QUALF` `009` |
 | A line's amount | `E1EDP26` `QUALF` `003`, then `005` |
 | A line's purchase order | `E1EDP02` `QUALF` `001`: `BELNR` and `ZEILE` |
 | A line's delivery note | `E1EDP02` `QUALF` `016` |
 
-That page has more on it than the mock reads: `PARVW` `RS`, the company code
-from `RE`, and the tax code and material of a line are not read here.
+That page has more on it than the mock reads: the company code from `PARVW`
+`RE`, and the tax code and material of a line, are not read here.
 
 An `INVOIC` that does not add up is declined the same way. The total less the tax
 is the net, and when every `E1EDP01` states an amount the lines must come to it;
@@ -494,9 +494,13 @@ a `53` could honestly point at. A total alone is an invoice with no tax.
 `011`, the tax from `205`, the date from `026`, and a line's amount and purchase
 order from `NETWR` and `VGBEL` on `E1EDP01`. SAP reads that file as an invoice
 for its net amount, so it is now status `51`, and the text names each old code
-in it and where the value goes. `POST /sap/bc/idoc/generate` still writes those
-codes on the `INVOIC02` it makes from a sales order, because SAP's page covers
-only the inbound side. Do not use that document as a pattern for one you send in.
+in it and where the value goes. The refusal is the mock's own rule: SAP defines
+`NETWR` on `E1EDP01`, for one, and its page does not say what happens to an
+invoice that gives a line amount only there.
+
+`POST /sap/bc/idoc/generate` still writes the old codes on the `INVOIC02` it
+makes from a sales order, because SAP's page covers only the inbound side. Do not
+use that document as a pattern for one you send in.
 
 Two things about this are the point. **The HTTP status stays `201`**: the IDoc
 *was* received, a docnum *was* issued, and the failure is in the status record
