@@ -131,6 +131,12 @@ Small, focused pull requests are easier to take than large ones. If you are
 unsure whether something fits, open an issue first and say what you are trying to
 test against the mock - that is usually the fastest way to the right shape.
 
+**Merging.** The maintainer merges, after CI is green. **Squash is the only merge
+method here**: one commit per pull request on `main`, so a change is reverted with
+one revert and a bisect lands on a whole change rather than on half of one. The
+cost is worth knowing: a squash writes a *new* commit, so `git branch --merged`
+does not list a squashed branch. Its pull request says whether it was merged.
+
 ## Reporting a missing or wrong shape
 
 The most useful bug report contains the payload a real SAP system returned, with
