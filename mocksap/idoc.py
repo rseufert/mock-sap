@@ -424,11 +424,17 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
         # An invoice with no total is not an invoice: posting one would owe the
         # supplier nothing, which is indistinguishable from not posting it.
         raise NotPosted("No E1EDS01 segment with SUMID 011 or 010 gives an "
-                        "invoice total, so this INVOIC bills nothing")
+                        "invoice total above zero, so this INVOIC bills nothing")
     if gross < 0:
         raise NotPosted("E1EDS01 gives a total of %s, and an invoice for less "
                         "than nothing owes the supplier nothing, so this "
                         "INVOIC posts nothing" % gross)
+    if tax is not None and tax < 0:
+        # It balances, by making the net larger than the total, so nothing
+        # further on would notice.
+        raise NotPosted("E1EDK04 MWSBT gives a tax of %s, and a tax below zero "
+                        "would make the net more than the total of %s, so this "
+                        "INVOIC posts nothing" % (tax, gross))
     if tax is not None and tax > gross:
         raise NotPosted("E1EDK04 MWSBT gives a tax of %s, which is more than "
                         "the total of %s, so this INVOIC posts nothing"
