@@ -123,7 +123,7 @@ def _named_in(reference: str, note: str, between: str) -> bool:
         # A full stop joins two digits, and here one of them is our own.
         if not found.group(1)[0].isdigit() and before[-1:] == ".":
             before = ""
-        if _LABEL.search(before[-40:]):
+        if _LABEL.search(before[-40:].replace(WRAPPED, "")):
             before = ""
         if not found.group(1)[-1].isdigit() and after[:1] == ".":
             after = ""

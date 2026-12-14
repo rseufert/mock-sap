@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import re
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -45,8 +46,10 @@ class TestTellingADtd(unittest.TestCase):
     def test_no_other_module_parses_for_itself(self):
         """So a new door cannot forget to ask."""
         package = Path(mocksap.__file__).parent
+        parses = re.compile(r"fromstring|iterparse|XMLParser|XMLPullParser|ET\.parse\b|ET\.XML"
+                            r"|ElementTree\.parse|minidom|pulldom|expat|sax\.(?!saxutils)|lxml")
         self.assertEqual([path.name for path in sorted(package.glob("**/*.py"))
-                          if "fromstring(" in path.read_text(encoding="utf-8")],
+                          if parses.search(path.read_text(encoding="utf-8"))],
                          ["xmlbody.py"])
 
 
