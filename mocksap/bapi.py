@@ -196,6 +196,7 @@ def _so_create(ctx, params):
             "NetAmount": price,
             "TransactionCurrency": str(field(header, "CURRENCY", "EUR")) or "EUR",
             "Plant": str(field(item, "PLANT", "")),
+            "StorageLocation": str(field(item, "STORE_LOC", "")),
             "SalesOrderItemCategory": str(field(item, "ITEM_CATEG", "TAN")),
         })
     payload_items = [{k: v for k, v in it.items() if v is not None} for it in payload_items]
@@ -817,6 +818,7 @@ _ITEM_FIELDS = {
     "REQ_QTY": "RequestedQuantity",
     "SALES_UNIT": "RequestedQuantityUnit",
     "PLANT": "Plant",
+    "STORE_LOC": "StorageLocation",
     "COND_VALUE": "NetAmount",
 }
 

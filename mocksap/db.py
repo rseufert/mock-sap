@@ -95,11 +95,32 @@ def owns_a_table(et: EntityType) -> bool:
     return not et.view_of
 
 
+def _add_missing_columns(cur: sqlite3.Cursor, et: EntityType) -> None:
+    """Bring a table an older mock made up to the properties of this one.
+
+    CREATE TABLE IF NOT EXISTS leaves such a table as it was, so with ``--db``
+    the first write after an upgrade that added a property was a 500. The rows
+    already there get the value a new row has when a client leaves it out.
+    """
+    from .store import initial_value     # store imports this module
+
+    have = {row[1] for row in cur.execute('PRAGMA table_info("%s")' % et.name)}
+    for name, p in _columns_with_views(et):
+        if name in have:
+            continue
+        have.add(name)
+        cur.execute('ALTER TABLE "%s" ADD COLUMN "%s" %s'
+                    % (et.name, name, p.sql_type))
+        cur.execute('UPDATE "%s" SET "%s" = ?' % (et.name, name),
+                    (initial_value(p),))
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     cur = conn.cursor()
     for et in ENTITY_TYPES.values():
         if owns_a_table(et):
             cur.execute(ddl_for(et))
+            _add_missing_columns(cur, et)
     cur.execute(
         """CREATE TABLE IF NOT EXISTS number_range (
             object TEXT PRIMARY KEY,
