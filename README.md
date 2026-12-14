@@ -486,8 +486,11 @@ in [Inbound Processing of IDocs Received](https://help.sap.com/saphelp_sfin100/h
 is not on SAP's page, and the mock still takes it when no `E1EDK18` states days
 or a percentage. When one does, its days decide the due date, and `PaymentTerms`
 holds the key only if the file gave one: 30 days from `E1EDK18` are 30 days, not
-`NT30`. An invoice with only discount days, `001` or `002`, is due when the last
-of them ends.
+`NT30`. A file can give both and disagree, `NT30` with 45 days, so go by
+`NetPaymentDays` and not by what the key usually means. An invoice with only
+discount days, `001` or `002`, is due when the last of them ends, and so is one
+whose `003` is 0: SAP keeps the days as a number, where 0 and nothing are the
+same. That rule is not on SAP's page and has not been checked on a real system.
 
 The mock does not follow that page everywhere. A supplier's cash discount is
 checked and not kept, because nothing here publishes one. SAP reads the vendor's

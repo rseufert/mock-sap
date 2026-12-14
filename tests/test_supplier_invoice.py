@@ -510,6 +510,15 @@ class TestTheTermsSapReads(SupplierInvoiceCase):
         self.assertEqual(self.due(first, second)[1:], (20, "20261016"))
         self.assertEqual(self.due(first)[1:], (10, "20261006"))
 
+    def test_a_net_deadline_of_0_beside_a_discount_is_no_deadline(self):
+        """A number field sent 0 holds what one sent nothing holds."""
+        zero = self.terms("003", "0")
+        self.assertEqual(self.due(zero)[1:], (0, "20260926"))
+        self.assertEqual(self.due(zero, self.terms("001", "10", "2"))[1:],
+                         (10, "20261006"))
+        self.assertEqual(self.due(zero, self.terms("002", "20"))[1:],
+                         (20, "20261016"))
+
     def test_a_segment_that_is_only_text_is_passed_over(self):
         """SAP's page gives 004 a text, STOCK TRANSPORT ORDER, and no days."""
         text = ('<E1EDK18 SEGMENT="1"><QUALF>004</QUALF>'

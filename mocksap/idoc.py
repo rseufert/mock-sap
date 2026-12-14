@@ -348,7 +348,13 @@ def _net_days(terms):
     percentage (#215): QUALF ``003`` TAGE is the net deadline, and ``001`` and
     ``002`` are the cash discounts. An invoice that gives only those is due
     when the last of them ends. That last rule is how FI works out a due date,
-    from general knowledge; SAP's page on the IDoc does not say it.
+    from general knowledge; SAP's page on the IDoc does not say it, and it has
+    not been checked against a real system.
+
+    A ``003`` of 0 beside discount days counts as no ``003``, on purpose. The
+    page copies TAGE to RBKP-ZBD3T, a number, and a number field that was sent
+    0 holds what one that was sent nothing holds. So the discount days answer,
+    by the rule above. With no discount days either, 0 is due at once.
 
     The discounts themselves are read to be checked and then not kept: nothing
     a supplier invoice or its open item publishes has a place for one.
