@@ -510,6 +510,12 @@ class TestTheTermsSapReads(SupplierInvoiceCase):
         self.assertEqual(self.due(first, second)[1:], (20, "20261016"))
         self.assertEqual(self.due(first)[1:], (10, "20261006"))
 
+    def test_a_segment_that_is_only_text_is_passed_over(self):
+        """SAP's page gives 004 a text, STOCK TRANSPORT ORDER, and no days."""
+        text = ('<E1EDK18 SEGMENT="1"><QUALF>004</QUALF>'
+                "<ZTERM_TXT>STOCK TRANSPORT ORDER</ZTERM_TXT></E1EDK18>")
+        self.assertEqual(self.due(text, self.terms("003", "30"))[1:], (30, "20261026"))
+
     def test_the_days_count_from_the_baseline_date(self):
         baseline = ('<E1EDK03 SEGMENT="1"><IDDAT>024</IDDAT>'
                     "<DATUM>20261001</DATUM></E1EDK03>")
@@ -521,7 +527,11 @@ class TestTheTermsSapReads(SupplierInvoiceCase):
                               (self.terms("003", "-5"), "QUALF 003 TAGE"),
                               (self.terms("003", "1000"), "QUALF 003 TAGE"),
                               (self.terms("002", "1.5"), "QUALF 002 TAGE"),
-                              (self.terms("001", "10", "two"), "QUALF 001 PRZNT")):
+                              (self.terms("001", "10", "two"), "QUALF 001 PRZNT"),
+                              (self.terms("", "30"), "QUALF (none)"),
+                              (self.terms("005", None, "2"), "QUALF 005"),
+                              (self.terms("003", "30") + self.terms("004", "30"),
+                               "QUALF 004")):
             with self.subTest(segment):
                 receipt = self.sent(segment, terms="NT30")
                 self.assertEqual(receipt["STATUS"], "51", receipt)

@@ -353,6 +353,14 @@ def _net_days(terms):
     The discounts themselves are read to be checked and then not kept: nothing
     a supplier invoice or its open item publishes has a place for one.
     """
+    for qualf, values in terms.items():
+        if qualf not in ("001", "002", "003") and (values.get("TAGE")
+                                                   or values.get("PRZNT")):
+            # Passed over, it would be the fault of #215 again: terms that
+            # were stated, and an invoice due at once.
+            raise NotPosted("E1EDK18 gives days or a percentage under QUALF %s, "
+                            "and terms are read under 001, 002 and 003, so "
+                            "this INVOIC posts nothing" % (qualf or "(none)"))
     stated, days = False, {}
     for qualf in ("003", "002", "001"):
         values = terms.get(qualf, {})
