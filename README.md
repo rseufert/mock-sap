@@ -481,8 +481,12 @@ in [Inbound Processing of IDocs Received](https://help.sap.com/saphelp_sfin100/h
 | A line's purchase order | `E1EDP02` `QUALF` `001`: `BELNR` and `ZEILE` |
 | A line's delivery note | `E1EDP02` `QUALF` `016` |
 
-That page has more on it than the mock reads: the company code from `PARVW`
-`RE`, and the tax code and material of a line, are not read here.
+The mock does not follow that page everywhere. It takes the payment terms from
+`E1EDK01` `ZTERM`, which the page does not have: SAP takes them from `E1EDK18`,
+which is not read here, so an invoice that gives its terms only there is due at
+once. The company code (`PARVW` `RE`) and the tax code (`E1EDK04` `MWSKZ`) are
+not read either, though the page lists both as mandatory, and nor are the tax
+code and material of a line.
 
 An `INVOIC` that does not add up is declined the same way. The total less the tax
 is the net, and when every `E1EDP01` states an amount the lines must come to it;
