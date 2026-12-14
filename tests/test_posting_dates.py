@@ -203,8 +203,8 @@ class TestAnInvoicDatedOnNoDay(PostingDateCase):
             '<E1EDK01 SEGMENT="1"><CURCY>EUR</CURCY><ZTERM>NT30</ZTERM></E1EDK01>'
             '<E1EDKA1 SEGMENT="1"><PARVW>LF</PARVW><PARTN>1000009</PARTN></E1EDKA1>'
             '<E1EDK02 SEGMENT="1"><QUALF>009</QUALF><BELNR>NO-SUCH-DAY</BELNR></E1EDK02>'
-            '<E1EDK03 SEGMENT="1"><IDDAT>026</IDDAT><DATUM>20261345</DATUM></E1EDK03>'
-            '<E1EDS01 SEGMENT="1"><SUMID>010</SUMID><SUMME>119.00</SUMME></E1EDS01>'
+            '<E1EDK03 SEGMENT="1"><IDDAT>012</IDDAT><DATUM>20261345</DATUM></E1EDK03>'
+            '<E1EDS01 SEGMENT="1"><SUMID>011</SUMID><SUMME>119.00</SUMME></E1EDS01>'
             "</IDOC></INVOIC02>")
         before = self.written()
         status, _, receipt = self.request(

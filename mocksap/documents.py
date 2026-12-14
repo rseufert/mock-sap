@@ -543,9 +543,10 @@ def post_supplier_invoice(ctx, invoice: Dict[str, Any]) -> Dict[str, Any]:
         billed = sum((money.at(amount, cents) for amount in amounts), Decimal(0))
         if billed != net:
             raise Unbalanced(
-                "Balance not zero: the items come to %s %s and the invoice "
-                "states a net of %s, which leaves %s" % (billed, currency, net,
-                                                         net - billed))
+                "Balance not zero: the items come to %s %s and the net of the "
+                "invoice is %s (its total of %s less its tax of %s), which "
+                "leaves %s" % (billed, currency, net, gross, tax,
+                               net - billed))
 
     document, company, fiscal = post_journal_entry(ctx, {
         "CompanyCode": invoice.get("company_code") or "1710",

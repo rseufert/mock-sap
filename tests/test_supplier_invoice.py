@@ -26,18 +26,20 @@ def invoic(reference="SUP-2026-0001", supplier="1000009", gross="1190.00",
         '<E1EDK01 SEGMENT="1"><CURCY>EUR</CURCY><ZTERM>%s</ZTERM>'
         "<BELNR>%s</BELNR><BSART>INVO</BSART></E1EDK01>"
         '<E1EDK02 SEGMENT="1"><QUALF>009</QUALF><BELNR>%s</BELNR></E1EDK02>'
-        '<E1EDK03 SEGMENT="1"><IDDAT>026</IDDAT><DATUM>%s</DATUM></E1EDK03>'
+        '<E1EDK03 SEGMENT="1"><IDDAT>012</IDDAT><DATUM>%s</DATUM></E1EDK03>'
         '<E1EDKA1 SEGMENT="1"><PARVW>LF</PARVW><PARTN>%s</PARTN>'
         "<LIFNR>%s</LIFNR></E1EDKA1>"
+        '<E1EDK04 SEGMENT="1"><MWSKZ>V1</MWSKZ><MWSBT>%s</MWSBT></E1EDK04>'
         '<E1EDP01 SEGMENT="1"><POSEX>000010</POSEX><MENGE>10.000</MENGE>'
-        "<MENEE>PC</MENEE><NETWR>%s</NETWR><VGBEL>%s</VGBEL>"
-        "<VGPOS>00010</VGPOS></E1EDP01>"
-        '<E1EDS01 SEGMENT="1"><SUMID>010</SUMID><SUMME>%s</SUMME></E1EDS01>'
+        "<MENEE>PC</MENEE>"
+        '<E1EDP02 SEGMENT="1"><QUALF>001</QUALF><BELNR>%s</BELNR>'
+        "<ZEILE>00010</ZEILE></E1EDP02>"
+        '<E1EDP26 SEGMENT="1"><QUALF>003</QUALF><BETRG>%s</BETRG></E1EDP26>'
+        "</E1EDP01>"
         '<E1EDS01 SEGMENT="1"><SUMID>011</SUMID><SUMME>%s</SUMME></E1EDS01>'
-        '<E1EDS01 SEGMENT="1"><SUMID>205</SUMID><SUMME>%s</SUMME></E1EDS01>'
         "</IDOC></INVOIC02>"
     ) % (mestyp, terms, reference, reference, date, supplier, supplier,
-         net, purchase_order, gross, net, tax)
+         tax, purchase_order, net, gross)
 
 
 class SupplierInvoiceCase(MockServerCase):
@@ -184,12 +186,12 @@ class TestWhatDoesNotPost(SupplierInvoiceCase):
 
     def test_an_invoice_with_no_total_is_not_posted(self):
         before = len(self.invoices())
-        body = invoic().replace("<SUMID>010</SUMID><SUMME>1190.00</SUMME>",
-                                "<SUMID>010</SUMID><SUMME></SUMME>")
+        body = invoic().replace("<SUMID>011</SUMID><SUMME>1190.00</SUMME>",
+                                "<SUMID>011</SUMID><SUMME></SUMME>")
         receipt = self.send(body=body)
 
         self.assertEqual(receipt["STATUS"], "51")
-        self.assertIn("SUMID 010", receipt["STATUS_TEXT"], receipt["STATUS_TEXT"])
+        self.assertIn("SUMID 011", receipt["STATUS_TEXT"], receipt["STATUS_TEXT"])
         self.assertEqual(len(self.invoices()), before)
 
     def documents_posted(self):
@@ -209,10 +211,10 @@ class TestWhatDoesNotPost(SupplierInvoiceCase):
         return [row for row in self.invoices()
                 if row["SupplierInvoiceIDByInvcgParty"] == reference]
 
-    def test_a_total_that_is_not_net_plus_tax_is_not_posted(self):
+    def test_a_total_that_is_not_the_lines_plus_tax_is_not_posted(self):
         """51, and nothing written: an unbalanced document is not a document.
 
-        1000.00 net and 190.00 tax are 1190.00. An INVOIC that says 1200.00
+        Lines of 1000.00 and 190.00 of tax are 1190.00. An INVOIC that says 1200.00
         would credit the supplier ten more than it debits anything, and FI
         refuses that before it refuses anything else (#93).
         """
@@ -221,7 +223,7 @@ class TestWhatDoesNotPost(SupplierInvoiceCase):
 
         self.assertEqual(receipt["STATUS"], "51", receipt)
         self.assertNotIn("APPLIED", receipt)
-        for said in ("1200.00", "1000.00", "190.00", "10.00", "SUMID 010"):
+        for said in ("1200.00", "1000.00", "190.00", "10.00", "SUMID 011"):
             self.assertIn(said, receipt["STATUS_TEXT"])
         self.assertEqual(len(self.invoices()), invoices)
         self.assertEqual(self.documents_posted(), documents,
@@ -232,11 +234,11 @@ class TestWhatDoesNotPost(SupplierInvoiceCase):
         """The header agrees with itself and the items disagree with it."""
         invoices, documents = len(self.invoices()), self.documents_posted()
         body = invoic(reference="SUP-ITEMS-SHORT").replace(
-            "<NETWR>1000.00</NETWR>", "<NETWR>900.00</NETWR>")
+            "<BETRG>1000.00</BETRG>", "<BETRG>900.00</BETRG>")
         receipt = self.send(body=body)
 
         self.assertEqual(receipt["STATUS"], "51", receipt)
-        for said in ("900.00", "1000.00", "100.00", "NETWR"):
+        for said in ("900.00", "1000.00", "100.00", "E1EDP26"):
             self.assertIn(said, receipt["STATUS_TEXT"])
         self.assertEqual(len(self.invoices()), invoices)
         self.assertEqual(self.documents_posted(), documents)
@@ -250,44 +252,35 @@ class TestWhatDoesNotPost(SupplierInvoiceCase):
         self.assertEqual(filed["status"], "51")
         self.assertIn("Balance not zero", filed["status_text"])
 
-    def test_a_total_and_a_tax_with_no_net_still_balance(self):
-        """What the IDoc leaves out is worked out, not assumed.
+    def booked(self, receipt):
+        document = receipt["APPLIED"][0]["ACCOUNTINGDOCUMENT"]
+        return sorted((line["DebitCreditCode"],
+                       Decimal(line["AmountInTransactionCurrency"]))
+                      for line in self.lines_of(document))
 
-        With no SUMID 011 the net used to be taken for the gross, so 1190.00
-        with 190.00 of tax debited 1380.00 against a credit of 1190.00.
-        """
-        body = invoic(reference="SUP-NO-NET").replace(
-            '<E1EDS01 SEGMENT="1"><SUMID>011</SUMID><SUMME>1000.00</SUMME>'
-            "</E1EDS01>", "")
-        receipt = self.send(body=body)
+    def test_the_net_is_what_the_tax_leaves_of_the_total(self):
+        """No code on SAP's page carries a net, so it is worked out (#210)."""
+        receipt = self.send(reference="SUP-NET")
 
         self.assertEqual(receipt["STATUS"], "53", receipt)
-        document = receipt["APPLIED"][0]["ACCOUNTINGDOCUMENT"]
-        booked = sorted((line["DebitCreditCode"],
-                         Decimal(line["AmountInTransactionCurrency"]))
-                        for line in self.lines_of(document))
-        self.assertEqual(booked, [("H", Decimal("1190.00")),
-                                  ("S", Decimal("190.00")),
-                                  ("S", Decimal("1000.00"))])
+        self.assertEqual(self.booked(receipt), [("H", Decimal("1190.00")),
+                                                ("S", Decimal("190.00")),
+                                                ("S", Decimal("1000.00"))])
 
     def test_a_total_alone_posts_as_it_always_did(self):
-        """Only SUMID 010, and items that say nothing: no claim to check."""
+        """Only a total, and items that say nothing: no claim to check."""
         body = (invoic(reference="SUP-TOTAL-ONLY")
-                .replace('<E1EDS01 SEGMENT="1"><SUMID>011</SUMID>'
-                         "<SUMME>1000.00</SUMME></E1EDS01>", "")
-                .replace('<E1EDS01 SEGMENT="1"><SUMID>205</SUMID>'
-                         "<SUMME>190.00</SUMME></E1EDS01>", "")
-                .replace("<NETWR>1000.00</NETWR>", ""))
-        self.assertNotIn("011", body)
+                .replace('<E1EDK04 SEGMENT="1"><MWSKZ>V1</MWSKZ>'
+                         "<MWSBT>190.00</MWSBT></E1EDK04>", "")
+                .replace('<E1EDP26 SEGMENT="1"><QUALF>003</QUALF>'
+                         "<BETRG>1000.00</BETRG></E1EDP26>", ""))
+        self.assertNotIn("190.00</MWSBT>", body)
+        self.assertNotIn("E1EDP26", body)
         receipt = self.send(body=body)
 
         self.assertEqual(receipt["STATUS"], "53", receipt)
-        booked = sorted((line["DebitCreditCode"],
-                         Decimal(line["AmountInTransactionCurrency"]))
-                        for line in self.lines_of(
-                            receipt["APPLIED"][0]["ACCOUNTINGDOCUMENT"]))
-        self.assertEqual(booked, [("H", Decimal("1190.00")),
-                                  ("S", Decimal("1190.00"))])
+        self.assertEqual(self.booked(receipt), [("H", Decimal("1190.00")),
+                                                ("S", Decimal("1190.00"))])
 
     def test_a_well_formed_invoice_still_posts(self):
         """The regression that matters: none of the above changed the good path."""
@@ -317,6 +310,149 @@ class TestWhatDoesNotPost(SupplierInvoiceCase):
                          "two invoices, both quoting one supplier number")
 
 
+
+
+class TestTheCodesSapReads(SupplierInvoiceCase):
+    """SAP's help page for invoice verification, one row at a time (#210).
+
+    "Inbound Processing of IDocs Received" is the source: the mock used to
+    read the codes it wrote itself, so both sides agreed and both were wrong.
+    Each test changes one segment and looks at what was posted over OData.
+    """
+
+    GROSS = '<E1EDS01 SEGMENT="1"><SUMID>011</SUMID><SUMME>1190.00</SUMME></E1EDS01>'
+    DATE = '<E1EDK03 SEGMENT="1"><IDDAT>012</IDDAT><DATUM>20260926</DATUM></E1EDK03>'
+    LINE = ('<E1EDP26 SEGMENT="1"><QUALF>003</QUALF>'
+            "<BETRG>1000.00</BETRG></E1EDP26>")
+
+    def posted(self, reference, *changes):
+        body = invoic(reference=reference)
+        for old, new in changes:
+            self.assertEqual(body.count(old), 1, old)
+            body = body.replace(old, new)
+        receipt = self.send(body=body)
+        self.assertEqual(receipt["STATUS"], "53", receipt)
+        [invoice] = [row for row in self.invoices()
+                     if row["SupplierInvoiceIDByInvcgParty"] == reference]
+        return invoice
+
+    def test_011_is_the_gross_and_010_beside_it_is_not(self):
+        """The case that posted 1000.00 for an invoice of 1190.00."""
+        net = self.GROSS.replace("011", "010").replace("1190.00", "1000.00")
+        for reference, both in (("SUP-010-FIRST", net + self.GROSS),
+                                ("SUP-010-LAST", self.GROSS + net)):
+            invoice = self.posted(reference, (self.GROSS, both))
+            self.assertEqual(invoice["InvoiceGrossAmount"], "1190.00")
+
+    def test_010_is_the_gross_when_there_is_no_011(self):
+        invoice = self.posted("SUP-010-ONLY",
+                              ("<SUMID>011</SUMID>", "<SUMID>010</SUMID>"))
+        self.assertEqual(invoice["InvoiceGrossAmount"], "1190.00")
+
+    def test_the_document_date_is_012_and_the_baseline_024(self):
+        def day(value):
+            return value[len("/Date("):-len(")/")]
+
+        plain = self.posted("SUP-012")
+        self.assertEqual(day(plain["DocumentDate"]), "1790380800000")
+        self.assertEqual(plain["DueCalculationBaseDate"], plain["DocumentDate"])
+
+        later = self.posted("SUP-024", (self.DATE, self.DATE + self.DATE.replace(
+            "012", "024").replace("20260926", "20260930")))
+        self.assertEqual(later["DocumentDate"], plain["DocumentDate"])
+        self.assertEqual(day(later["DueCalculationBaseDate"]), "1790726400000")
+
+    def test_a_billing_date_beside_the_document_date_is_not_read(self):
+        both = self.DATE + self.DATE.replace("012", "026").replace(
+            "20260926", "20260930")
+        invoice = self.posted("SUP-026-TOO", (self.DATE, both))
+        self.assertEqual(invoice["DocumentDate"], "/Date(1790380800000)/")
+
+    def test_each_tax_rate_is_added(self):
+        two = ('<MWSBT>150.00</MWSBT></E1EDK04>'
+               '<E1EDK04 SEGMENT="1"><MWSKZ>V2</MWSKZ><MWSBT>40.00</MWSBT>')
+        self.posted("SUP-TWO-RATES", ("<MWSBT>190.00</MWSBT>", two))
+
+    def test_a_line_amount_is_003_then_005(self):
+        self.posted("SUP-005", ("<QUALF>003</QUALF>", "<QUALF>005</QUALF>"))
+        other = self.LINE.replace("003", "005").replace("1000.00", "7.00")
+        self.posted("SUP-003-FIRST", (self.LINE, other + self.LINE))
+
+    def test_the_line_carries_its_purchase_order(self):
+        invoice = self.posted("SUP-ORDER")
+        _, _, body = self.get(
+            SRV + "/A_SuplrInvcItemPurOrdRef?$format=json&$filter="
+            "SupplierInvoice%%20eq%%20'%s'" % invoice["SupplierInvoice"])
+        [line] = body["d"]["results"]
+        self.assertEqual((line["PurchaseOrder"], line["PurchaseOrderItem"],
+                          line["SupplierInvoiceItemAmount"]),
+                         ("4500000100", "00010", "1000.00"))
+
+    def test_partn_names_the_supplier_before_lifnr(self):
+        invoice = self.posted("SUP-PARTN", ("<LIFNR>1000009</LIFNR>",
+                                            "<LIFNR>1000008</LIFNR>"))
+        self.assertEqual(invoice["InvoicingParty"], "1000009")
+
+    def test_more_tax_than_total_is_not_posted(self):
+        body = invoic(reference="SUP-ALL-TAX", tax="1200.00").replace(
+            self.LINE, "")
+        receipt = self.send(body=body)
+        self.assertEqual(receipt["STATUS"], "51", receipt)
+        self.assertIn("1200.00", receipt["STATUS_TEXT"])
+
+
+class TestTheCodesThisMockUsedToRead(SupplierInvoiceCase):
+    """Refused by name, because read SAP's way they are another invoice."""
+
+    OLD = (
+        '<?xml version="1.0" encoding="utf-8"?><INVOIC02><IDOC BEGIN="1">'
+        '<EDI_DC40 SEGMENT="1"><IDOCTYP>INVOIC02</IDOCTYP>'
+        "<MESTYP>INVOIC</MESTYP></EDI_DC40>"
+        '<E1EDK01 SEGMENT="1"><CURCY>EUR</CURCY></E1EDK01>'
+        '<E1EDK02 SEGMENT="1"><QUALF>009</QUALF><BELNR>SUP-OLD</BELNR></E1EDK02>'
+        '<E1EDK03 SEGMENT="1"><IDDAT>026</IDDAT><DATUM>20260926</DATUM></E1EDK03>'
+        '<E1EDKA1 SEGMENT="1"><PARVW>LF</PARVW><PARTN>1000009</PARTN></E1EDKA1>'
+        '<E1EDP01 SEGMENT="1"><POSEX>000010</POSEX><NETWR>1000.00</NETWR>'
+        "<VGBEL>4500000100</VGBEL><VGPOS>00010</VGPOS></E1EDP01>"
+        '<E1EDS01 SEGMENT="1"><SUMID>010</SUMID><SUMME>1190.00</SUMME></E1EDS01>'
+        '<E1EDS01 SEGMENT="1"><SUMID>011</SUMID><SUMME>1000.00</SUMME></E1EDS01>'
+        '<E1EDS01 SEGMENT="1"><SUMID>205</SUMID><SUMME>190.00</SUMME></E1EDS01>'
+        "</IDOC></INVOIC02>")
+
+    def refusal(self, body):
+        before = len(self.invoices())
+        receipt = self.send(body=body)
+        self.assertEqual(receipt["STATUS"], "51", receipt)
+        self.assertNotIn("APPLIED", receipt)
+        self.assertEqual(len(self.invoices()), before)
+        return receipt["STATUS_TEXT"]
+
+    def test_an_old_invoice_posts_nothing_and_every_code_is_named(self):
+        text = self.refusal(self.OLD)
+        for old, new in (("205", "E1EDK04"), ("SUMID 010", "goes in 011"),
+                         ("026", "goes in 012"), ("NETWR", "E1EDP26"),
+                         ("VGBEL", "E1EDP02")):
+            self.assertIn(old, text)
+            self.assertIn(new, text)
+
+    def test_each_old_code_is_enough_on_its_own(self):
+        """In an invoice that is otherwise right, so nothing hides it."""
+        good = invoic(reference="SUP-ONE-OLD")
+        total = '<E1EDS01 SEGMENT="1"><SUMID>%s</SUMID><SUMME>%s</SUMME></E1EDS01>'
+        order = ('<E1EDP02 SEGMENT="1"><QUALF>001</QUALF><BELNR>4500000100'
+                 "</BELNR><ZEILE>00010</ZEILE></E1EDP02>")
+        amount = ('<E1EDP26 SEGMENT="1"><QUALF>003</QUALF>'
+                  "<BETRG>1000.00</BETRG></E1EDP26>")
+        for said, old, new in (
+                ("205", "</IDOC>", total % ("205", "190.00") + "</IDOC>"),
+                ("SUMID 010", "</IDOC>", total % ("010", "1190.01") + "</IDOC>"),
+                ("026", "<IDDAT>012</IDDAT>", "<IDDAT>026</IDDAT>"),
+                ("NETWR", amount, "<NETWR>1000.00</NETWR>"),
+                ("VGBEL", order, "<VGBEL>4500000100</VGBEL>")):
+            self.assertEqual(good.count(old), 1, old)
+            text = self.refusal(good.replace(old, new))
+            self.assertIn(said, text)
+            self.assertNotIn(";", text, "only the one code is named")
 
 
 class TestPostingOneThroughOData(SupplierInvoiceCase):

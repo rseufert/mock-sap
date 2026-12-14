@@ -97,16 +97,18 @@ def invoic(reference, gross="1190.00", net="1000.00", tax="190.00",
         '<E1EDK01 SEGMENT="1"><CURCY>%s</CURCY><ZTERM>NT30</ZTERM>'
         "<BELNR>%s</BELNR></E1EDK01>"
         '<E1EDK02 SEGMENT="1"><QUALF>009</QUALF><BELNR>%s</BELNR></E1EDK02>'
-        '<E1EDK03 SEGMENT="1"><IDDAT>026</IDDAT><DATUM>20260927</DATUM></E1EDK03>'
+        '<E1EDK03 SEGMENT="1"><IDDAT>012</IDDAT><DATUM>20260927</DATUM></E1EDK03>'
         '<E1EDKA1 SEGMENT="1"><PARVW>LF</PARVW><LIFNR>%s</LIFNR></E1EDKA1>'
+        '<E1EDK04 SEGMENT="1"><MWSKZ>V1</MWSKZ><MWSBT>%s</MWSBT></E1EDK04>'
         '<E1EDP01 SEGMENT="1"><POSEX>000010</POSEX><MENGE>1.000</MENGE>'
-        "<MENEE>PC</MENEE><NETWR>%s</NETWR><VGBEL>4500000100</VGBEL>"
-        "<VGPOS>00010</VGPOS></E1EDP01>"
-        '<E1EDS01 SEGMENT="1"><SUMID>010</SUMID><SUMME>%s</SUMME></E1EDS01>'
+        "<MENEE>PC</MENEE>"
+        '<E1EDP02 SEGMENT="1"><QUALF>001</QUALF><BELNR>4500000100</BELNR>'
+        "<ZEILE>00010</ZEILE></E1EDP02>"
+        '<E1EDP26 SEGMENT="1"><QUALF>003</QUALF><BETRG>%s</BETRG></E1EDP26>'
+        "</E1EDP01>"
         '<E1EDS01 SEGMENT="1"><SUMID>011</SUMID><SUMME>%s</SUMME></E1EDS01>'
-        '<E1EDS01 SEGMENT="1"><SUMID>205</SUMID><SUMME>%s</SUMME></E1EDS01>'
         "</IDOC></INVOIC02>") % (currency, reference, reference, supplier,
-                                 net, gross, net, tax)
+                                 tax, net, gross)
 
 
 def line(number, amount, reference=None, note=None, currency="EUR",
