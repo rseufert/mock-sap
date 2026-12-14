@@ -166,7 +166,7 @@ class TestACustomerPaying(ReceivableCase):
 
     def test_a_reference_the_bank_wrapped_mid_number_still_matches(self):
         billing, document, owed, _ = SMALL
-        note = "x" * 65 + billing            # the 70-character wrap splits it
+        note = "x" * 64 + " " + billing          # the 70-character wrap splits it
         applied = self.post(line("000001", owed, note=note, action="RCV"),
                             statement="00205")
 

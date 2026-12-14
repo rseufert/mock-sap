@@ -955,11 +955,18 @@ processing does, in miniature:
 currency agree.** A structured reference (`E1EDP02`) settles the question on its
 own: a bank that named the document it paid is believed, and the note to payee
 is not read. A line carrying no structured reference is matched on its note
-instead, searched both as written and with its spaces removed - a bank wraps the
-note at 70 characters wherever it falls, so `SUP-9001` can arrive as `SUP- 9001`
-and an exact search would quietly miss it. Reading the note *as well* matched
-`INV-1` to a line that said `INV-10`, because the shorter number is inside the
-longer one.
+instead. A bank wraps the note at 70 characters wherever it falls, so a number
+is found across the wrap, and one with a space inside it, `SUP- 9001`, is found
+when the note names no other open invoice. Reading the note *as well* matched `INV-1` to
+a line that said `INV-10`, because the shorter number is inside the longer one.
+
+**A note has to name the whole number.** `INV-1` is not named by `INV-10`,
+`INV-1-B` or `INV-1/2`: a letter or digit against it, or behind a hyphen, slash
+or underscore, is part of the number. Other punctuation is not, so `Nr.4711`
+and `(4711)` name `4711`, and neither is a word and a slash in front of it, as
+in a bank's own `/INV/4711`. A note naming two open invoices of one supplier, on a
+line for the amount of either, clears neither, unless a payment run's claim
+says which.
 
 **An amount without a currency is not an amount.** A line for 1190.00 USD does
 not pay a payable of 1190.00 EUR, and every figure in a refusal is printed with

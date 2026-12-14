@@ -130,7 +130,7 @@ class TestClearingWhatItPaid(StatementCase):
     def test_a_reference_split_by_the_seventy_character_wrap(self):
         """`SUP-D1` arriving as `SUP- D1` still finds its invoice."""
         invoice = self.bill("SUP-D1", "1190.00")
-        note = "X" * 66 + "SUP-D1 PAID"      # the reference straddles TXT01/TXT02
+        note = "X" * 65 + " SUP-D1 PAID"     # the reference straddles TXT01/TXT02
         applied = self.send(finsta(line("000001", "1190.00-",
                                         note=note)))["APPLIED"][0]
 
@@ -522,6 +522,100 @@ class TestWhenOneInvoiceNumberContainsAnother(StatementCase):
                       [r["AccountingDocument"] for r in self.open_payables()])
         self.assertIn("no open item quotes this reference",
                       applied["UNPROCESSED"][0]["REASON"])
+
+
+class TestANoteNamesAWholeNumber(StatementCase):
+    """#223: the same fault, on a line with no structured reference."""
+
+    def pay(self, note, amount="1190.00-"):
+        return self.send(finsta(line("000001", amount, note=note)))["APPLIED"][0]
+
+    def assertCleared(self, applied, *invoices):
+        self.assertEqual([row["ACCOUNTINGDOCUMENT"] for row in applied["CLEARED"]],
+                         [i["ACCOUNTINGDOCUMENT"] for i in invoices],
+                         applied["UNPROCESSED"])
+
+    def test_the_longer_number_is_the_one_that_clears(self):
+        self.bill("NOTE-1", "1190.00")
+        named = self.bill("NOTE-12", "1190.00")
+        self.assertCleared(self.pay("Rent invoice NOTE-12"), named)
+
+    def test_a_longer_number_that_is_not_open_clears_nothing(self):
+        self.bill("2031-1", "1190.00")
+        for note in ("Rent 2031-12", "Rent 12031-1", "Rent 2031-1-B", "Rent 2031-1/2",
+                     "Rent RE-2031-1", "Rent 2031-1.5", "Rent A2031-1",
+                     "Rent 5/2031-1", "Rent A-B/2031-1"):
+            applied = self.pay(note)
+            self.assertEqual(applied["CLEARED"], [], note)
+            self.assertIn("no open item quotes", applied["UNPROCESSED"][0]["REASON"])
+
+    def test_punctuation_around_a_number_is_not_part_of_it(self):
+        for n, note in enumerate(("Rent %s.", "Rent (%s)", "Rent %s, thank you",
+                                  "Rent: %s", "Rent Nr.%s", "%s", "Rent %s - October",
+                                  "/INV/%s", "INV/%s//October")):
+            number = "2032-%d" % (n + 1)
+            invoice = self.bill(number, "1190.00")
+            self.assertCleared(self.pay(note % number), invoice)
+
+    def test_a_number_the_wrap_cut_is_not_the_shorter_one(self):
+        shorter = self.bill("2033-1", "1190.00")
+        note = "x" * 63 + " 2033-12 paid"         # `2033-1` ends the first line
+        self.assertEqual(self.pay(note)["CLEARED"], [])
+        longer = self.bill("2033-12", "1190.00")
+        self.assertCleared(self.pay(note), longer)
+        self.assertCleared(self.pay("x" * 63 + " 2033-1"), shorter)
+
+    def test_a_wrap_that_fell_on_the_space_beside_a_number(self):
+        ends = self.bill("2040-1", "1190.00")
+        self.assertCleared(self.pay("x" * 63 + " 2040-1thank you"), ends)
+        starts = self.bill("2040-2", "1190.00")
+        self.assertCleared(self.pay("x" * 62 + " invoice2040-2 thank you"), starts)
+
+    def test_a_number_typed_with_a_space_in_it_is_still_found(self):
+        invoice = self.bill("SPACED-9001", "1190.00")
+        self.assertCleared(self.pay("Rent SPACED- 9001 October"), invoice)
+
+    def test_a_space_does_not_make_another_number_of_one_the_note_names(self):
+        self.bill("2034-12", "1190.00")
+        named = self.bill("2034-1", "1190.00")
+        self.assertCleared(self.pay("Rent 2034-1 2 rooms"), named)
+
+    def test_a_number_with_a_space_of_its_own(self):
+        spaced = self.bill("RE 2038 7", "1190.00")
+        self.assertCleared(self.pay("Rent RE 2038 7 October"), spaced)
+        self.bill("RE 2039 7", "1190.00")
+        self.bill("2039", "1190.00")
+        self.assertEqual(self.pay("Rent RE 2039 7")["CLEARED"], [],
+                         "the note holds both numbers whole, so it does not say which")
+
+    def test_a_note_naming_two_invoices_and_paying_one_clears_neither(self):
+        one = self.bill("2035-1", "1190.00")
+        two = self.bill("2035-2", "1190.00")
+        applied = self.pay("Invoices 2035-1 and 2035-2")
+        self.assertEqual(applied["CLEARED"], [])
+        for invoice in (one, two):
+            self.assertIn(invoice["ACCOUNTINGDOCUMENT"],
+                          applied["UNPROCESSED"][0]["REASON"])
+
+    def test_a_note_naming_two_invoices_is_decided_by_the_amount(self):
+        self.bill("2036-1", "1190.00")
+        paid = self.bill("2036-2", "2380.00")
+        self.assertCleared(self.pay("Invoices 2036-1 and 2036-2", "2380.00-"), paid)
+
+    def test_a_return_reopens_the_invoice_its_note_names(self):
+        for number in ("2037-1", "2037-12"):
+            self.bill(number, "1190.00")
+            self.send(finsta(line("000001", "1190.00-", reference=number)))
+        applied = self.send(finsta(line("000001", "1190.00", action="RET",
+                                        note="Returned 2037-12")))["APPLIED"][0]
+        self.assertEqual([self.number_of(row) for row in applied["REOPENED"]], ["2037-12"],
+                         applied["UNPROCESSED"])
+
+    def number_of(self, row):
+        _, _, body = self.get(
+            INVOICE_SRV + "/A_SupplierInvoice?$filter=AccountingDocument%%20eq%%20'%s'"
+            "&$format=json" % row["ACCOUNTINGDOCUMENT"])
+        return body["d"]["results"][0]["SupplierInvoiceIDByInvcgParty"]
 
 
 class TestAReturnedPayment(StatementCase):

@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import re
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
@@ -69,15 +70,66 @@ def _money(value) -> str:
     return money.text(abs(money.of(value)), money.CURRENCY_SCALE)
 
 
-def _tight(text: str) -> str:
-    """A note to payee with its spaces removed.
+# The width a bank wraps a note to payee at, wherever that falls.
+NOTE_WIDTH = 70
 
-    A bank wraps the note at 70 characters wherever it falls, so an invoice
-    number can arrive split - `SUP- 9001` rather than `SUP-9001`.  Searching
-    the tight form as well is the difference between matching that line and
-    reporting it as unreferenced.
+# A note line that ran to the full width and may go on in the next one with no
+# space between. Any other line ended where its text did.
+WRAPPED = "\n"
+
+
+def _note(line: dict) -> str:
+    """A line's note to payee as one text, `WRAPPED` where a word may go on."""
+    text = ""
+    for piece in line.get("note_lines") or [line.get("note_to_payee") or ""]:
+        text += piece + (WRAPPED if len(piece) >= NOTE_WIDTH else " ")
+    return text
+
+
+def _goes_on(text: str) -> bool:
+    """Whether `text`, read away from a number, is still part of that number.
+
+    A letter or a digit is. So is a hyphen, slash or underscore with one
+    behind it: `2026-1` is not what `2026-1-B` names. A full stop joins only
+    two digits, so `Nr.4711` names 4711.
+
+    A wrap may have cut the number or have fallen on the space behind it, which
+    is not in the file then. `2026-1` at the end of a full line and `2` on the
+    next may be `2026-12`, so a digit goes on; a letter is the next word.
     """
-    return "".join((text or "").split())
+    wrapped = text[:1] == WRAPPED
+    text = text.replace(WRAPPED, "")
+    if text[:1].isalnum():
+        return text[:1].isdigit() or not wrapped
+    return (text[:1] in ("-", "/", "_") and text[1:2].isalnum()
+            or text[:1] == "." and text[1:2].isdigit())
+
+
+# A word of letters and a slash, in front of a number, says what the number is:
+# a bank writes `/INV/4711` for an invoice. With a digit in it, `2026/4711`, it
+# is part of the number.
+_LABEL = re.compile(r"(?:^|[^\w\-.])[^\W\d_]+/$")
+
+
+def _named_in(reference: str, note: str, between: str) -> bool:
+    """Whether a note names this reference: the whole of it, and not as a part
+    of a longer one.  `between` is what may come between two of its characters;
+    a space of its own may be any white space.
+    """
+    pattern = r"\s+".join(between.join(re.escape(char) for char in word)
+                          for word in reference.split())
+    for found in re.finditer("(?=(%s))" % pattern, note):
+        before, after = note[:found.start()], note[found.end(1):]
+        # A full stop joins two digits, and here one of them is our own.
+        if not found.group(1)[0].isdigit() and before[-1:] == ".":
+            before = ""
+        if _LABEL.search(before[-40:]):
+            before = ""
+        if not found.group(1)[-1].isdigit() and after[:1] == ".":
+            after = ""
+        if not _goes_on(before[-3:][::-1]) and not _goes_on(after[:3]):
+            return True
+    return False
 
 
 def references_in(line: dict) -> List[str]:
@@ -89,7 +141,7 @@ def references_in(line: dict) -> List[str]:
     circumstance in which the note to payee - prose a human typed into a
     payment form - is worth searching.
 
-    That ordering is the whole of the rule `_quotes` applies, and it lives
+    That ordering is the whole of the rule `_quoted_by` applies, and it lives
     here so there is one place to read it.  It used to live only in this
     docstring: the function had no callers and the matching path searched the
     note even when the reference was there and disagreed (#86).
@@ -148,28 +200,6 @@ def _invoice_reference(conn, item: dict) -> str:
         (item["AccountingDocument"], item["CompanyCode"],
          item["FiscalYear"])).fetchone()
     return (row["SupplierInvoiceIDByInvcgParty"] if row else "") or ""
-
-
-def _quotes(reference: str, line: dict) -> bool:
-    """Whether a statement line names this reference.
-
-    A structured reference ends the question.  `INV-1` is a substring of
-    `INV-10`, so a note naming the invoice that was paid also named a
-    different one, and searching the note after the reference had disagreed
-    settled the wrong invoice while leaving the right one open for the next
-    payment run to pay again (#86).  A bank that told us which document it
-    paid is believed over prose that merely contains a number.
-
-    The note is read only for a line that states no reference, which is the
-    ordering `references_in` holds.
-    """
-    if not reference:
-        return False
-    stated = references_in(line)
-    if stated:
-        return reference in stated
-    note = line.get("note_to_payee") or ""
-    return reference in note or _tight(reference) in _tight(note)
 
 
 # The field naming the party an item's account belongs to, by the side the
@@ -237,13 +267,35 @@ def _claimed_by(item: dict) -> str:
 
 
 def _quoted_by(conn, line: dict, candidates: List[dict]) -> List[tuple]:
-    """The candidates this line names, each with the reference it named."""
-    quoted = []
-    for item in candidates:
-        reference = _invoice_reference(conn, item)
-        if _quotes(reference, line):
-            quoted.append((item, reference))
-    return quoted
+    """The candidates this line names, each with the reference it named.
+
+    A structured reference ends the question.  `INV-1` is a substring of
+    `INV-10`, so a note naming the invoice that was paid also named a
+    different one, and searching the note after the reference had disagreed
+    settled the wrong invoice while leaving the right one open for the next
+    payment run to pay again (#86).  A bank that told us which document it
+    paid is believed over prose that merely contains a number.
+
+    The note is read only for a line that states no reference, which is the
+    ordering `references_in` holds.  It has to name the whole number, for the
+    same reason (#223).  It is read as it was written, allowing for the wrap;
+    only a note that names nothing that way is read again with its spaces
+    ignored, for a number that was typed or wrapped with one inside it.
+    """
+    named = [(item, reference) for item, reference in
+             ((item, _invoice_reference(conn, item)) for item in candidates)
+             if reference.strip()]
+    stated = references_in(line)
+    if stated:
+        return [(item, reference) for item, reference in named
+                if reference in stated]
+    note = _note(line)
+    for between in (WRAPPED + "?", r"\s*"):
+        quoted = [(item, reference) for item, reference in named
+                  if _named_in(reference, note, between)]
+        if quoted:
+            return quoted
+    return []
 
 
 def _match(conn, line: dict, candidates: List[dict]) -> Dict[str, Any]:
@@ -278,6 +330,10 @@ def _match(conn, line: dict, candidates: List[dict]) -> Dict[str, Any]:
     time.  Since #107 it also decided which supplier's payment document the
     invoice landed in, so the wrong party was credited as well.
 
+    A note can name two invoices of one party, and a line for the amount of
+    either has paid one of them without saying which.  That is the same tie,
+    and is decided by a claim or refused in the same way (#223).
+
     Two items of the *same* party sharing a reference and an amount is a
     different fault - the invoice was posted twice - and is still settled
     once, by whichever is found first.  Either one clears the right party for
@@ -305,8 +361,8 @@ def _match(conn, line: dict, candidates: List[dict]) -> Dict[str, Any]:
              if abs(money.of(item["AmountInTransactionCurrency"])) == wanted]
     paying = [(item, reference) for item, reference in equal
               if _currency_of(item) == paid_in]
-    if len({_party_of(item) for item, _ in paying}) > 1:
-        # The line cannot say which party was paid, but an item can: the one
+    if len({(_party_of(item), reference) for item, reference in paying}) > 1:
+        # The line cannot say which item was paid, but an item can: the one
         # a payment run sent to the bank carries that run's claim, written
         # before the file went (#90). Exactly one claimed item among those
         # that fit is therefore the one this line paid (#173).
