@@ -13,6 +13,121 @@ Entries waiting for a release are one file each in
 cannot conflict. `tools/check_changelog.py --release X.Y.Z` assembles them
 into a dated section here.
 
+## [0.23.0] - 2026-12-14
+
+| Consumer | How it takes a release | Run against this release |
+| --- | --- | --- |
+| mock-acme | `test` extra floors on a minor, and a nightly job installs `main` | yes - its #65 passes on 3.8.20 and 3.14.7; **three modules of released 0.7.0 do not**, see below |
+| mock-films | pins an exact version, compares captured wire output byte for byte | no - it pins 0.21.0 and moves with mock-acme's next release |
+
+This release reads an inbound `INVOIC` the way SAP documents it.
+
+Until now the mock took the total from `E1EDS01` `010`, the net from `011`,
+the tax from `205`, the date from `E1EDK03` `026`, and a line's amount and
+purchase order from `E1EDP01`'s own fields. SAP's page for invoice
+verification gives `010` and `011` other meanings - `011` is the gross and
+`010` is the fallback - and does not take the rest from there at all. So an
+invoice written correctly for SAP posted here for the wrong amount, and one
+written for this mock would have been read differently by the system it
+stands in for. That is the one thing a test double must not do.
+
+The payment terms go with them. SAP reads those from `E1EDK18`; this mock
+read `E1EDK01` `ZTERM`, which its page does not mention, so an invoice
+stating thirty days net posted as payable at once and a payment run would
+have paid it a month early.
+
+Reading the documented codes also meant deciding what to do with a figure
+that cannot be read, and the answer throughout is now to refuse it by name
+rather than to quietly put something else in its place.
+
+**Five things answer differently than they did in 0.22.0:**
+
+- **An `INVOIC` written with the codes this mock read before is status `51`**
+  ([#210]). The refusal names every old code the file carries, so a writer
+  has one round of changes to make rather than five. **Only a code in the
+  wrong place is refused**: `205` always, since the tax belongs in `E1EDK04`
+  `MWSBT`; `010` only when it is larger than `011`; `026` only when there is
+  no `012`; and `NETWR` and `VGBEL` only when the line carries no `E1EDP26`
+  `003` or `005` and no `E1EDP02` `001`. A field sitting beside its
+  replacement does no harm and need not be deleted.
+- **A figure that cannot be read is refused instead of replaced.** 0.22.0
+  made up what it could not parse: an unreadable `011` posted with the net
+  worked out from the total less the tax, an unreadable `205` posted with the
+  tax worked out from the total less the net, and a date of letters posted
+  dated today; an unreadable line amount or quantity answered `500`. The
+  refusal now names the field and the value, for `E1EDS01` `011` and `010`,
+  `E1EDK04` `MWSBT`, `E1EDP26`, the quantity and the date. An old file whose
+  `205` cannot be read meets the rule above first: it is refused for carrying
+  `205` at all, before the value is looked at.
+- **Where an invoice gives both `ZTERM` and `E1EDK18`, the days are
+  `E1EDK18`'s** ([#215]). `ZTERM` `NT30` with `E1EDK18` `QUALF` `003` `TAGE`
+  `45` was due in 30 days and is due in 45; the key is kept. An invoice with
+  `ZTERM` and no values in `E1EDK18` is unchanged.
+- **An invoice whose terms are only in `E1EDK18` has a blank `PaymentTerms`**
+  ([#215]). The segment carries days and percentages and no four-character
+  key, so `NetPaymentDays` has the days and `PaymentTerms` has nothing to put
+  in it. Such an invoice used to post as due at once.
+- **A tax below zero in `E1EDK04` `MWSBT` is status `51`** ([#217]). This is
+  the mock's own choice; SAP's page does not mention one. 0.22.0 posted such
+  an invoice when the tax was in `E1EDS01` `205` - a payable of 810.00
+  against an expense of 1000.00 - but that file is now refused for carrying
+  `205` at all. The two refusals are different doors, and only a file already
+  written in the new codes meets this one.
+
+**If you post invoices from mock-acme, you need its next release.** Three of
+its modules write the old codes in 0.7.0: `invoice_check`, and `e_invoice`
+and `procure_to_pay`, which post through it. Every invoice they send is
+status `51`, reported as not posted with this mock's reason, and **not tried
+again** - the invoice is taken from the mailbox and not kept for the next
+run. Paying, order to cash, remittance and the rest work as before.
+
+The change is mock-acme#65, which passes against this commit on Python
+3.8.20 and 3.14.7 - 321 tests, 6 skipped, and its ACH payment run besides.
+It ships as mock-acme 0.8.0 and needs mock-sap 0.23.0, so move both
+together. Its nightly job installs this mock's `main` and will be red until
+that merges.
+
+**Outbound is unchanged.** `POST /sap/bc/idoc/generate` still writes the old
+codes, because SAP's page covers inbound only and the outbound side needs its
+own source; [#210] stays open for it. Note that a generated `INVOIC` has
+never been readable by this mock's inbound side anyway - it is a customer's
+invoice, with `RE`, `RG` and `AG` partners and no `PARVW` `LF` - so nothing
+that worked before stops working.
+
+### Changed
+
+- **An inbound `INVOIC` is read by SAP's codes, and one written with the mock's
+  old codes is status `51`** ([#210]). The total is `E1EDS01` `SUMID` `011`,
+  then `010`; the tax is `E1EDK04` `MWSBT`; the document date is `E1EDK03`
+  `012` and the baseline date `024`; a line's amount is `E1EDP26` `003`, then
+  `005`; its purchase order is `E1EDP02` `001`; and `PARTN` names the supplier
+  before `LIFNR`. The source is SAP's *Inbound Processing of IDocs Received*.
+  The mock took the total from `010`, the net from `011`, the tax from `205`
+  and the date from `026`, which were the codes it wrote itself. An invoice
+  built to SAP's page either posted nothing or posted its net amount as the
+  payable.
+
+  **A client that sends the old codes must change.** Its invoice posts nothing,
+  and the status text names each old code it used and where the value goes. The
+  `INVOIC02` that `POST /sap/bc/idoc/generate` makes is unchanged and still
+  uses the old codes, because SAP's page covers only the inbound side.
+
+  **A value the mock reads and cannot make sense of is refused by name**: a
+  total, a tax, a line's amount or quantity, or a date. So is a total or a
+  tax below zero. A line amount that was not a
+  number used to answer HTTP 500, and a date made of letters was passed over
+  for the day the file was sent.
+
+- **An inbound `INVOIC` that gives its terms in `E1EDK18` is due when it says**
+  ([#215]). SAP reads the terms there, and the mock read only `E1EDK01`
+  `ZTERM`, so an invoice for 30 days net posted as due at once, with a `53`.
+  `QUALF` `003` `TAGE` is now the net payment days. An invoice with `ZTERM` and
+  no values in `E1EDK18` is unchanged. Where both are given, the days are
+  `E1EDK18`'s and the key is kept. With no key, `PaymentTerms` is blank and
+  `NetPaymentDays` has the days. Days that are not a whole number from 0 to 999
+  are status `51`, and so are days or a percentage under any `QUALF` but `001`,
+  `002` and `003`. A supplier's cash discount is not kept.
+
 ## [0.22.0] - 2026-10-22
 
 | Consumer | How it takes a release | Run against this release |
@@ -1634,7 +1749,11 @@ First release.
 [#185]: https://github.com/rseufert/mock-sap/issues/185
 [#193]: https://github.com/rseufert/mock-sap/issues/193
 [#200]: https://github.com/rseufert/mock-sap/issues/200
-[Unreleased]: https://github.com/rseufert/mock-sap/compare/v0.22.0...HEAD
+[#210]: https://github.com/rseufert/mock-sap/issues/210
+[#215]: https://github.com/rseufert/mock-sap/issues/215
+[#217]: https://github.com/rseufert/mock-sap/issues/217
+[Unreleased]: https://github.com/rseufert/mock-sap/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/rseufert/mock-sap/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/rseufert/mock-sap/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/rseufert/mock-sap/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/rseufert/mock-sap/compare/v0.19.0...v0.20.0
