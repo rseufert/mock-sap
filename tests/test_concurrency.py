@@ -161,7 +161,9 @@ class TestOneSlowRequestIsNotEveryRequest(ConcurrencyCase):
         results = self.together(work, clients=4)
 
         self.assertEqual([r for r in results if r[0] != r[1]], [])
-        self.assertGreaterEqual(took[0], 1.5, "the slow request was slow")
+        # A little under the 1.5 s asked for: Windows measured that wait as
+        # 1.4999999999999432.
+        self.assertGreaterEqual(took[0], 1.4, "the slow request was slow")
         for index in (1, 2, 3):
             self.assertLess(took[index], 1.2,
                             "and the others did not queue behind it")
