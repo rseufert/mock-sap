@@ -8,7 +8,10 @@ version = "0.23.0"
 description = "A black-box mock SAP endpoint: OData V2, BAPI/RFC and IDoc shapes over SQLite, with zero dependencies."
 readme = "README.md"
 requires-python = ">=3.8"
-license = { text = "MIT" }
+# No `license` key. setuptools stops reading `{ text = ... }` on 2027-02-18, and
+# the form that replaces it, `license = "MIT"`, needs setuptools 77, which does
+# not run on Python 3.8. The classifier below and the LICENSE file say it until
+# 3.8 is dropped.
 keywords = ["sap", "odata", "mock", "bapi", "rfc", "idoc", "s4hana", "testing", "integration"]
 classifiers = [
   "Development Status :: 4 - Beta",
