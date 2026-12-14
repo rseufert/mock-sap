@@ -431,6 +431,19 @@ class TestTheCodesSapReads(SupplierInvoiceCase):
                 self.assertIn("abc", receipt["STATUS_TEXT"])
         self.assertEqual(len(self.invoices()), before)
 
+    def test_a_total_below_zero_is_refused_for_being_one(self):
+        """Not for a 010 the file does not have, which is what it used to say."""
+        net = self.GROSS.replace("011", "010").replace("1190.00", "1000.00")
+        below = self.GROSS.replace("1190.00", "-1190.00")
+        before = len(self.invoices())
+        for sums in (below, below.replace("011", "010"), below + net):
+            with self.subTest(sums):
+                receipt = self.send(body=invoic(reference="SUP-BELOW").replace(
+                    self.GROSS, sums))
+                self.assertEqual(receipt["STATUS"], "51", receipt)
+                self.assertIn("a total of -1190", receipt["STATUS_TEXT"])
+        self.assertEqual(len(self.invoices()), before)
+
     def test_rs_names_the_supplier_as_lf_does(self):
         invoice = self.posted("SUP-RS", ("<PARVW>LF</PARVW>", "<PARVW>RS</PARVW>"))
         self.assertEqual(invoice["InvoicingParty"], "1000009")
