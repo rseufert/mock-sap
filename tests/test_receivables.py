@@ -775,6 +775,16 @@ class TestPayingNetOfADiscount(ReceivableCase):
             "CashDiscount1Days", "CashDiscount1Percent", "CashDiscount2Days",
             "CashDiscount2Percent")], [0, 3, 0, 0])
         self.assertEqual(body["PaymentTerms"], "0002")
+        # A null is not given: with new terms the key's discount, alone nothing.
+        status, _, body = self.request("PATCH", "/_mock/open-items", body=dict(
+            keys, PaymentTerms="0002", CashDiscount1Percent=None))
+        self.assertEqual(status, 200, body)
+        self.assertEqual([Decimal(str(body[name])) for name in (
+            "CashDiscount1Days", "CashDiscount1Percent", "CashDiscount2Days",
+            "CashDiscount2Percent")], [10, 2, 0, 0])
+        status, _, body = self.request("PATCH", "/_mock/open-items", body=dict(
+            keys, CashDiscount1Percent=None))
+        self.assertEqual(status, 400, body)
 
     def test_terms_with_no_discount_offer_none(self):
         before = self.open_receivables()
