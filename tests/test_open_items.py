@@ -272,7 +272,8 @@ class TestTheCubeIsReadOnly(OpenItemCase):
 
     def test_a_writable_service_still_says_it_is_writable(self):
         _, _, raw = self.request(
-            "GET", "/sap/opu/odata/sap/API_JOURNALENTRY_SRV/$metadata", raw=True)
+            "GET", "/sap/opu/odata/sap/API_SUPPLIERINVOICE_PROCESS_SRV/$metadata",
+            raw=True)
         self.assertIn('sap:creatable="true"', raw.decode(),
                       "read-only is a property of this service, not of all of them")
 
