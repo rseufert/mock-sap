@@ -349,11 +349,14 @@ def set_open_item(ctx, payload: dict) -> dict:
     missing = [name for name, value in keys.items() if not value]
     if missing:
         raise SapError("Name the item to change: %s" % ", ".join(missing), 400)
-    values = {name: payload[name] for name in OPEN_ITEM_FIELDS if name in payload}
+    from .documents import CASH_DISCOUNTS, cash_discounts   # documents imports this
+    # A null discount is one not given: stored, it read as no rate beside the
+    # key's days, and the cube published it (#215).
+    values = {name: payload[name] for name in OPEN_ITEM_FIELDS
+              if name in payload and not (name in CASH_DISCOUNTS and payload[name] is None)}
     if not values:
         raise SapError(
             "Nothing to set; this route changes %s" % ", ".join(OPEN_ITEM_FIELDS), 400)
-    from .documents import CASH_DISCOUNTS, cash_discounts   # documents imports this
     if "PaymentTerms" in values or any(name in values for name in CASH_DISCOUNTS):
         # New terms bring their own discount, as posting with them would. A
         # request that gives any of the four gives all of them, with 0 for the
