@@ -1,0 +1,195 @@
+"""#227: a posted document is not changed or deleted through OData.
+
+A supplier invoice, a billing document and a journal entry each posted an
+accounting document and an open item. Ordinary writes took them apart: a
+DELETE of the invoice left its payable open, a PATCH of its amount or terms
+left the open item as it was, and a PATCH of a journal entry item's amount
+changed the payable through a service that should only show it. What a client
+may still change on an invoice - its payment block and payment run - stays
+writable, and still reaches the open item.
+
+`$metadata` says each of these, and the service enforces what it says: the V4
+product service declared `Product` not deletable and a DELETE answered 204.
+"""
+from __future__ import annotations
+
+import unittest
+from xml.etree import ElementTree as ET
+
+from support import MockServerCase
+from test_supplier_invoice import CUBE, SRV, SupplierInvoiceCase
+
+JOURNAL = "/sap/opu/odata/sap/API_JOURNALENTRY_SRV"
+BILLING = "/sap/opu/odata/sap/API_BILLING_DOCUMENT_SRV"
+PRODUCT_V4 = "/sap/opu/odata4/sap/api_product/srvd_a2x/sap/api_product/0001"
+PRODUCT_V2 = "/sap/opu/odata/sap/API_PRODUCT_SRV"
+SAP_NS = "{http://www.sap.com/Protocols/SAPData}"
+EDM_V2 = "{http://schemas.microsoft.com/ado/2008/09/edm}"
+EDM_V4 = "{http://docs.oasis-open.org/odata/ns/edm}"
+
+
+class APostedSupplierInvoice(SupplierInvoiceCase):
+    posted = 0
+
+    def setUp(self):
+        APostedSupplierInvoice.posted += 1
+        receipt = self.send(reference="POSTED-%d" % self.posted)
+        self.assertIn("APPLIED", receipt, receipt)
+        self.applied = receipt["APPLIED"][0]
+        self.invoice = (SRV + "/A_SupplierInvoice(SupplierInvoice='%s',FiscalYear='%s')"
+                        % (self.applied["SUPPLIERINVOICE"], self.applied["FISCALYEAR"]))
+
+    def write(self, method, path, body=None):
+        headers = dict(self.csrf_token(), **{"If-Match": "*"})
+        return self.request(method, path, body=body, headers=headers)
+
+    def payable(self):
+        _, _, body = self.get(
+            CUBE + "?$filter=AccountingDocument%%20eq%%20'%s'%%20and%%20"
+            "AccountingDocumentItemType%%20eq%%20'K'&$format=json"
+            % self.applied["ACCOUNTINGDOCUMENT"])
+        return body["d"]["results"]
+
+    def journal_items(self):
+        _, _, body = self.get(
+            JOURNAL + "/A_JournalEntryItem?$filter=AccountingDocument%%20eq%%20'%s'"
+            "&$format=json" % self.applied["ACCOUNTINGDOCUMENT"])
+        return body["d"]["results"]
+
+    def test_it_is_not_deleted_and_its_payable_stays_with_it(self):
+        status, _, body = self.write("DELETE", self.invoice)
+        self.assertEqual(status, 405, body)
+        self.assertEqual(self.get(self.invoice + "?$format=json")[0], 200)
+        self.assertEqual(len(self.payable()), 1)
+
+    def test_what_it_posted_is_not_changed(self):
+        before = self.payable()[0]
+        for body in ({"InvoiceGrossAmount": "5.00"},
+                     {"NetPaymentDays": 90, "PaymentTerms": "NT90"},
+                     {"PaymentTerms": "NT90"},
+                     {"InvoicingParty": "1000001"},
+                     {"AccountingDocument": "0000000001"},
+                     {"DueCalculationBaseDate": "/Date(1798761600000)/"},
+                     {"DocumentCurrency": "USD"},
+                     {"PostingDate": "/Date(1798761600000)/"}):
+            with self.subTest(body=body):
+                status, _, answer = self.write("PATCH", self.invoice, body)
+                self.assertEqual(status, 400, answer)
+                self.assertIn("read-only", answer["error"]["message"]["value"])
+        self.assertEqual(self.payable()[0], before)
+
+    def test_its_payment_block_and_run_are_still_written_and_reach_the_payable(self):
+        for body, field, value in (({"PaymentBlockingReason": "A"}, "PaymentBlockingReason", "A"),
+                                   ({"PaymentBlockingReason": ""}, "PaymentBlockingReason", ""),
+                                   ({"PaymentRunID": "F110A", "PaymentRunDate": "2026-10-05"},
+                                    "PaymentRunID", "F110A")):
+            with self.subTest(body=body):
+                status, _, answer = self.write("PATCH", self.invoice, body)
+                self.assertEqual(status, 204, answer)
+                self.assertEqual(self.payable()[0][field], value)
+        status, _, answer = self.write("PATCH", self.invoice,
+                                       {"PaymentMethod": "T", "BPBankAccountInternalID": "0001"})
+        self.assertEqual(status, 204, answer)
+
+    def test_its_items_are_neither_changed_nor_deleted(self):
+        _, _, body = self.get(self.invoice + "/to_SuplrInvcItemPurOrdRef?$format=json")
+        item = body["d"]["results"][0]
+        path = (SRV + "/A_SuplrInvcItemPurOrdRef(SupplierInvoice='%s',FiscalYear='%s',"
+                "SupplierInvoiceItem='%s')" % (item["SupplierInvoice"], item["FiscalYear"],
+                                               item["SupplierInvoiceItem"]))
+        self.assertEqual(self.write("PATCH", path, {"SupplierInvoiceItemAmount": "1.00"})[0], 405)
+        self.assertEqual(self.write("DELETE", path)[0], 405)
+        self.assertEqual(self.get(path + "?$format=json")[0], 200)
+
+    def test_its_journal_entry_is_neither_changed_nor_deleted(self):
+        before = self.payable()[0]
+        items = self.journal_items()
+        self.assertTrue(items)
+        for item in items:
+            path = (JOURNAL + "/A_JournalEntryItem(AccountingDocument='%s',CompanyCode='%s',"
+                    "FiscalYear='%s',AccountingDocumentItem='%s')"
+                    % (item["AccountingDocument"], item["CompanyCode"], item["FiscalYear"],
+                       item["AccountingDocumentItem"]))
+            with self.subTest(item=item["AccountingDocumentItem"]):
+                for method, body in (("PATCH", {"AmountInTransactionCurrency": "5.00"}),
+                                     ("MERGE", {"DocumentItemText": "changed"}),
+                                     ("PUT", {"AmountInTransactionCurrency": "5.00"}),
+                                     ("DELETE", None)):
+                    status, _, answer = self.write(method, path, body)
+                    self.assertEqual(status, 405, (method, answer))
+        header = (JOURNAL + "/A_JournalEntry(AccountingDocument='%s',CompanyCode='%s',"
+                  "FiscalYear='%s')" % (items[0]["AccountingDocument"], items[0]["CompanyCode"],
+                                        items[0]["FiscalYear"]))
+        self.assertEqual(self.write("PATCH", header, {"DocumentReferenceID": "X"})[0], 405)
+        self.assertEqual(self.write("DELETE", header)[0], 405)
+        self.assertEqual(self.journal_items(), items)
+        self.assertEqual(self.payable()[0], before)
+
+    def test_a_batch_is_refused_the_same(self):
+        boundary, changeset = "batch_1", "changeset_1"
+        relative = self.invoice[len(SRV) + 1:]
+        body = ("--%s\r\nContent-Type: multipart/mixed; boundary=%s\r\n\r\n"
+                "--%s\r\nContent-Type: application/http\r\nContent-Transfer-Encoding: binary\r\n\r\n"
+                "DELETE %s HTTP/1.1\r\nIf-Match: *\r\n\r\n\r\n--%s--\r\n--%s--\r\n"
+                % (boundary, changeset, changeset, relative, changeset, boundary))
+        headers = dict(self.csrf_token(),
+                       **{"Content-Type": "multipart/mixed; boundary=%s" % boundary})
+        status, _, answer = self.request("POST", SRV + "/$batch", body=body, headers=headers, raw=True)
+        self.assertIn(b"405", answer)
+        self.assertEqual(self.get(self.invoice + "?$format=json")[0], 200)
+        self.assertEqual(len(self.payable()), 1)
+
+
+class APostedBillingDocument(MockServerCase):
+    def test_it_is_neither_changed_nor_deleted(self):
+        _, _, body = self.get(BILLING + "/A_BillingDocument?$top=1&$format=json")
+        document = body["d"]["results"][0]
+        path = BILLING + "/A_BillingDocument('%s')" % document["BillingDocument"]
+        headers = dict(self.csrf_token(), **{"If-Match": "*"})
+        self.assertEqual(self.request("PATCH", path, body={"TotalNetAmount": "1.00"},
+                                      headers=headers)[0], 405)
+        self.assertEqual(self.request("DELETE", path, headers=headers)[0], 405)
+        _, _, after = self.get(path + "?$format=json")
+        self.assertEqual(after["d"]["TotalNetAmount"], document["TotalNetAmount"])
+
+
+class MetadataSaysWhatIsEnforced(MockServerCase):
+    def v2_set(self, service, name):
+        _, _, raw = self.get(service + "/$metadata", raw=True)
+        for entity_set in ET.fromstring(raw).iter(EDM_V2 + "EntitySet"):
+            if entity_set.get("Name") == name:
+                return entity_set
+        self.fail("no entity set %s" % name)
+
+    def test_v2_sets_declare_what_they_take(self):
+        for service, name, updatable, deletable in (
+                (SRV, "A_SupplierInvoice", "true", "false"),
+                (SRV, "A_SuplrInvcItemPurOrdRef", "false", "false"),
+                (JOURNAL, "A_JournalEntry", "false", "false"),
+                (JOURNAL, "A_JournalEntryItem", "false", "false"),
+                (BILLING, "A_BillingDocument", "false", "false"),
+                (PRODUCT_V2, "A_Product", "true", "true")):
+            with self.subTest(set=name):
+                entity_set = self.v2_set(service, name)
+                self.assertEqual(entity_set.get(SAP_NS + "creatable"), "true")
+                self.assertEqual(entity_set.get(SAP_NS + "updatable"), updatable)
+                self.assertEqual(entity_set.get(SAP_NS + "deletable"), deletable)
+
+    def test_the_v4_product_is_not_deleted_as_its_metadata_says(self):
+        _, _, raw = self.get(PRODUCT_V4 + "/$metadata", raw=True)
+        deletable = [
+            value.get("Bool") for annotations in ET.fromstring(raw).iter(EDM_V4 + "Annotations")
+            if annotations.get("Target", "").endswith("/Product")
+            for value in annotations.iter(EDM_V4 + "PropertyValue")
+            if value.get("Property") == "Deletable"]
+        self.assertEqual(deletable, ["false"])
+        _, _, body = self.get(PRODUCT_V4 + "/Product?$top=1")
+        product = body["value"][0]["Product"]
+        status, _, _ = self.request("DELETE", PRODUCT_V4 + "/Product('%s')" % product,
+                                    headers=dict(self.csrf_token(), **{"If-Match": "*"}))
+        self.assertEqual(status, 405)
+        self.assertEqual(self.get(PRODUCT_V4 + "/Product('%s')" % product)[0], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

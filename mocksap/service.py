@@ -22,7 +22,8 @@ from .odata import (SapError, build_orderby, build_where, check_writable,
                     error_payload, etag_for, etag_matches, key_predicate,
                     parse_key_predicate, serialize_entity, to_db_value,
                     to_json_value)
-from .schema import ENTITY_TYPES, SERVICES, EntityType, Service, service_for_path
+from .schema import (ENTITY_TYPES, SERVICES, EntityType, Service, capabilities,
+                     service_for_path)
 
 JSON_CT = "application/json;charset=utf-8"
 XML_CT = "application/xml;charset=utf-8"
@@ -440,6 +441,7 @@ def _dispatch(ctx, svc, rest, method, opts, headers, body, xml) -> Response:
                 response.headers["ETag"] = etag
             return response
         if method in ("PATCH", "MERGE", "PUT"):
+            _refuse_unless(capabilities(svc, et)[1], method, set_name, "updatable")
             _check_if_match(ctx, et, keys, headers)
             payload = _json_body(body)
             check_writable(et, payload, creating=False)
@@ -450,6 +452,7 @@ def _dispatch(ctx, svc, rest, method, opts, headers, body, xml) -> Response:
                                 body=b"", content_type=None)
             return _with_messages(response, warnings)
         if method == "DELETE":
+            _refuse_unless(capabilities(svc, et)[2], method, set_name, "deletable")
             _check_if_match(ctx, et, keys, headers)
             store.delete(ctx.conn, et, keys)
             return Response(204, body=b"", content_type=None)
@@ -579,6 +582,20 @@ def _refuse_writes(svc, method: str, set_name: str) -> None:
         "'%s' is a read-only entity set: %s reports what other services post, "
         "and is not modified through it" % (set_name, svc.name),
         405, code="/IWBEP/CX_MGW_NOT_IMPL_EXC")
+
+
+def _refuse_unless(allowed: bool, method: str, set_name: str, facet: str) -> None:
+    """Refuse a write `$metadata` says the set does not take (#227).
+
+    A posted document is the one case today: changed or deleted, it no longer
+    agrees with the accounting document and open item it posted, and a client
+    that did it here would be refused by SAP.
+    """
+    if allowed:
+        return
+    raise SapError(
+        "Method %s is not allowed on entity set '%s': $metadata declares it not %s"
+        % (method, set_name, facet), 405, code="/IWBEP/CX_MGW_NOT_IMPL_EXC")
 
 
 def _read_collection(ctx, svc, et, set_name, opts, extra_where="", extra_params=(),
@@ -920,6 +937,13 @@ def _write_link(ctx, et: EntityType, row, nav, target: EntityType, other,
     for name, value in list(values.items()):
         if value is None:
             values[name] = store.initial_value(subject_type.prop(name))
+    # A link is a property written another way: it may not change what an
+    # update of the row could not (#227).
+    if not subject_type.updatable:
+        raise SapError("Links of '%s' are not changed: $metadata declares it not "
+                       "updatable" % subject_type.name, 405,
+                       code="/IWBEP/CX_MGW_NOT_IMPL_EXC")
+    check_writable(subject_type, values, creating=False)
     keys = {p.name: subject[p.name] for p in subject_type.keys}
     store.update(ctx.conn, subject_type, keys, values, merge=True, user=ctx.user)
 
