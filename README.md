@@ -516,7 +516,9 @@ customer's payment net of a discount, it reads the item's first discount.
 any of them gives all four, with 0 for the ones it leaves out. A change of
 `PaymentTerms` that gives none of them brings the new key's discount. Days are a
 whole number from 0 to 999, and a percentage is from 0 to 100, as the IDoc
-reader requires.
+reader requires. So is a `NetPaymentDays` posted through OData
+([#251](https://github.com/rseufert/mock-sap/issues/251)): `-5` was taken, and
+the payable fell due before its baseline date.
 
 The mock does not follow that page everywhere. SAP reads the vendor's
 own terms when `E1EDK18` is there and empty, and the mock has none to read. The
