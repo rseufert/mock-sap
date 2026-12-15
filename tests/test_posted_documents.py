@@ -71,7 +71,9 @@ class APostedSupplierInvoice(SupplierInvoiceCase):
                      {"AccountingDocument": "0000000001"},
                      {"DueCalculationBaseDate": "/Date(1798761600000)/"},
                      {"DocumentCurrency": "USD"},
-                     {"PostingDate": "/Date(1798761600000)/"}):
+                     {"PostingDate": "/Date(1798761600000)/"},
+                     {"CashDiscount1Percent": "3"},
+                     {"CashDiscount2Days": "20"}):
             with self.subTest(body=body):
                 status, _, answer = self.write("PATCH", self.invoice, body)
                 self.assertEqual(status, 400, answer)
