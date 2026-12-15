@@ -34,6 +34,11 @@ def boundary_of(content_type: str) -> Optional[str]:
 
 
 def split_parts(body: bytes, boundary: str) -> List[bytes]:
+    if not boundary.isascii():
+        # RFC 2046 draws a boundary from ASCII; `bé` was a 500 from the
+        # encode below (#230). A changeset's boundary comes through here too.
+        raise SapError("The multipart boundary %r is not ASCII, as RFC 2046 "
+                       "requires" % boundary, 400)
     delim = b"--" + boundary.encode("ascii")
     chunks = body.split(delim)
     out = []
@@ -227,9 +232,15 @@ def handle_json_batch(ctx: Context, body: bytes, service_path: str) -> Response:
         payload = json.loads(body.decode("utf-8")) if body.strip() else {}
     except (ValueError, UnicodeDecodeError) as exc:
         raise SapError("The $batch body is not valid JSON: %s" % exc, 400)
-    requests = payload.get("requests")
+    requests = payload.get("requests") if isinstance(payload, dict) else None
     if not isinstance(requests, list):
         raise SapError('The $batch body must hold a "requests" array', 400)
+    for number, request in enumerate(requests, start=1):
+        # Each is read by name; a bare value was a 500 at the first `.get`
+        # (#230). Refused before any of them runs.
+        if not isinstance(request, dict):
+            raise SapError('Request %d of the $batch is not an object with a '
+                           '"method" and a "url"' % number, 400)
 
     responses = []
     index = 0

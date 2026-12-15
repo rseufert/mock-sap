@@ -15,7 +15,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import money
-from .odata import SapError, build_where, column_sql, to_json_value
+from .odata import LARGEST, SapError, build_where, column_sql, to_json_value
 from .schema import EntityType
 
 SUPPORTED = ("filter", "groupby", "aggregate", "orderby", "top", "skip", "identity")
@@ -151,6 +151,8 @@ def parse(expr: str, et: EntityType) -> Aggregation:
                 raise SapError("%s(...) needs a number" % name, 400)
             if value < 0:
                 raise SapError("%s(...) must not be negative" % name, 400)
+            if value > LARGEST:
+                raise SapError("%s(...) is at most %d" % (name, LARGEST), 400)
             setattr(plan, name, value)
 
     if not plan.group and not plan.aggregates:
