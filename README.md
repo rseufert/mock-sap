@@ -530,7 +530,9 @@ credited. The invoice entity says `SupplierInvoiceIsCreditMemo` `X`. It names no
 invoice it corrects, and SAP makes such a credit memo due on its baseline date
 whatever its terms (KBA [2873609](https://userapps.support.sap.com/sap/support/knowledge/en/2873609),
 [3683110](https://userapps.support.sap.com/sap/support/knowledge/en/3683110)), so
-its open item is due then and offers no discount. A negative total is still `51`,
+its open item is due then. Its terms, net days and discounts are kept as it gave
+them, on the document and the open item, since SAP's payment run only does not
+go by them. A negative total is still `51`,
 and so is any `BSART` other than `INVO` and `CRME`, which used to post as an
 invoice. A bank statement line that names only a credit memo is not paid against
 it: a payment does not pay money owed to us, and the line is reported with that

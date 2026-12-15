@@ -68,7 +68,8 @@ class AnInboundCreditMemo(CreditMemoCase):
         item = self.payable(self.credit_memo(terms="NT30", date="20260926")
                             ["ACCOUNTINGDOCUMENT"])
         self.assertEqual(item["NetDueDate"], item["DueCalculationBaseDate"])
-        self.assertEqual(item["CashDiscount1Percent"], "0.000")
+        # The terms are not dropped: SAP keeps them and does not go by them.
+        self.assertEqual(item["PaymentTerms"], "NT30")
 
     def test_a_negative_total_is_still_51_and_says_how_to_send_one(self):
         receipt = self.send(invoic(reference="CM-NEG", bsart="CRME", gross="-357.00",
@@ -99,6 +100,22 @@ class OneThroughOData(CreditMemoCase):
         self.assertEqual(created["d"]["SupplierInvoiceIsCreditMemo"], "X")
         item = self.payable(created["d"]["AccountingDocument"])
         self.assertEqual(item["DebitCreditCode"], "S")
+
+    def test_its_own_terms_are_kept_and_only_the_due_date_is_the_baseline(self):
+        """Josh's review of #263: 30 days and 2 percent in 14 came back 0."""
+        status, _, created = self.post(
+            SupplierInvoiceIsCreditMemo="X", NetPaymentDays=30,
+            CashDiscount1Days=14, CashDiscount1Percent="2.000",
+            DueCalculationBaseDate="2026-10-01T00:00:00")
+        self.assertEqual(status, 201, created)
+        memo = created["d"]
+        self.assertEqual((memo["NetPaymentDays"], memo["CashDiscount1Days"],
+                          memo["CashDiscount1Percent"]), (30, "14", "2.000"))
+        item = self.payable(memo["AccountingDocument"])
+        self.assertEqual((item["CashDiscount1Days"], item["CashDiscount1Percent"]),
+                         ("14", "2.000"))
+        self.assertEqual(item["NetDueDate"], item["DueCalculationBaseDate"])
+        self.assertIn("1790812800000", item["NetDueDate"])   # 2026-10-01
 
     def test_anything_else_is_refused_and_nothing_posts(self):
         before = len(self.invoices())
