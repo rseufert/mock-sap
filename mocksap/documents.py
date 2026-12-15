@@ -8,6 +8,7 @@ creation lives here rather than in whichever layer needed it first.
 from __future__ import annotations
 
 import datetime as _dt
+import functools
 import re
 from decimal import Decimal
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
@@ -21,6 +22,15 @@ from .schema import ENTITY_TYPES
 # declares for one rather than repeated here.
 QUANTITY_SCALE = money.scale_of(
     ENTITY_TYPES["A_SalesOrderItem"].prop("RequestedQuantity"))
+
+
+def _whole(write):
+    """A document and everything it posts is written, or nothing is."""
+    @functools.wraps(write)
+    def writes(ctx, *args, **kwargs):
+        with ctx.conn.whole():
+            return write(ctx, *args, **kwargs)
+    return writes
 
 
 def _today() -> str:
@@ -109,6 +119,7 @@ def over_delivery(item, delivered: Dict[str, Decimal], quantity) -> Optional[str
     return refusal
 
 
+@_whole
 def create_delivery(ctx, order, lines: List[Tuple[Any, Any]]) -> str:
     """Create an outbound delivery for `lines`, each an order item and a quantity."""
     today = _today()
@@ -366,6 +377,7 @@ def discount_on(terms: str, baseline: str, paid_on: str, amount,
     return Discount(available if in_time else zero, available)
 
 
+@_whole
 def post_journal_entry(ctx, header: Dict[str, Any],
                        lines: List[Dict[str, Any]]) -> Tuple[str, str, str]:
     """Post a journal entry.  `lines` carry a signed amount: + debit, - credit.
@@ -471,6 +483,7 @@ def _open_item(line: Dict[str, Any], posting: str) -> Dict[str, Any]:
     return state
 
 
+@_whole
 def post_supplier_invoice(ctx, invoice: Dict[str, Any]) -> Dict[str, Any]:
     """File a supplier invoice and post the payable it creates.
 
@@ -616,6 +629,7 @@ def post_supplier_invoice(ctx, invoice: Dict[str, Any]) -> Dict[str, Any]:
 GOODS_RECEIPT = "101"
 
 
+@_whole
 def post_goods_receipt(ctx, receipt: Dict[str, Any]) -> Dict[str, Any]:
     """Record that a shipment arrived, as a material document.
 
@@ -736,6 +750,7 @@ def balance_of(lines: List[Dict[str, Any]]) -> Decimal:
 TAX_RATE = Decimal("0.19")
 
 
+@_whole
 def create_billing_document(ctx, order, items=None, tax_rate=TAX_RATE
                             ) -> Dict[str, Any]:
     """Invoice a sales order, and post the journal entry that follows from it."""

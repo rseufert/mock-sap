@@ -17,7 +17,7 @@ import datetime as _dt
 import json
 import re
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
@@ -369,7 +369,7 @@ def _delivery_create(ctx, params):
             "E", "Enter at least one sales order item", "VL", "561",
             parameter="SALES_ORDER_ITEMS")]}
 
-    wanted: Dict[str, Dict[str, float]] = {}
+    number, asked = "", []
     for index, line in enumerate(lines, start=1):
         order = str(field(line, "REF_DOC", "")).strip()
         item = str(field(line, "REF_ITEM", "")).strip()
@@ -377,13 +377,13 @@ def _delivery_create(ctx, params):
             return {"DELIVERY": "", "RETURN": [ret(
                 "E", "Reference document and item are required", "VL", "561",
                 row=index, parameter="SALES_ORDER_ITEMS")]}
-        wanted.setdefault(order, {})[item] = _num(field(line, "DLV_QTY", 0))
+        # 4722 and 0000004722 are one order, and 10 and 000010 one item.
+        number = number or order
+        if order.zfill(10) != number.zfill(10):
+            return {"DELIVERY": "", "RETURN": [ret(
+                "E", "All items must belong to one sales order in this mock", "VL", "561")]}
+        asked.append((index, item, _num(field(line, "DLV_QTY", 0))))
 
-    if len(wanted) > 1:
-        return {"DELIVERY": "", "RETURN": [ret(
-            "E", "All items must belong to one sales order in this mock", "VL", "561")]}
-
-    number, quantities = list(wanted.items())[0]
     order = documents.sales_order(ctx, number)
     if order is None:
         return {"DELIVERY": "", "RETURN": [ret(
@@ -394,8 +394,8 @@ def _delivery_create(ctx, params):
     # against it - so a BAPI cannot deliver 10 twice against an order for 10
     # by asking twice, which it could while "open" meant the order quantity.
     already = documents.delivered_so_far(ctx, order)
-    selected, messages = [], []
-    for index, (position, quantity) in enumerate(quantities.items(), start=1):
+    selected, messages = {}, []
+    for index, position, quantity in asked:
         item = items.get(position) or items.get(position.zfill(6))
         if item is None:
             messages.append(ret("E", "Item %s does not exist in order %s"
@@ -417,12 +417,18 @@ def _delivery_create(ctx, params):
             messages.append(ret("E", refusal, "VL", "367",
                                 row=index, fld="DLV_QTY"))
             continue
-        selected.append((item, quantity))
+        # Two lines for one item are one delivery item for what they add up
+        # to, and the second has only what the first left open.
+        position = item["SalesOrderItem"]
+        already[position] = already.get(position, 0) + quantity
+        selected[position] = selected.get(position, 0) + quantity
 
     if any(m["TYPE"] == "E" for m in messages):
         return {"DELIVERY": "", "RETURN": messages}
 
-    delivery = documents.create_delivery(ctx, order, selected)
+    delivery = documents.create_delivery(
+        ctx, order, [(items[position], quantity)
+                     for position, quantity in selected.items()])
     messages.append(ret("S", "Delivery %s has been saved" % delivery.lstrip("0"),
                         "VL", "311", v1=delivery.lstrip("0")))
     return {"DELIVERY": delivery, "RETURN": messages}
@@ -811,6 +817,8 @@ _HEADER_FIELDS = {
     "REQ_DATE_H": "RequestedDeliveryDate",
 }
 
+_HEADER_DATES = ("REQ_DATE_H",)
+
 _ITEM_FIELDS = {
     "MATERIAL": "Material",
     "SHORT_TEXT": "SalesOrderItemText",
@@ -850,6 +858,15 @@ def _so_change(ctx, params):
         for sap_name, our_name in _HEADER_FIELDS.items():
             if our_name and _flagged(header_x, sap_name):
                 values[our_name] = field(header, sap_name, "")
+                if sap_name in _HEADER_DATES:
+                    try:
+                        values[our_name] = _date_in(values[our_name])
+                    except ValueError:
+                        return {"RETURN": [ret(
+                            "E", "%s '%s' is not a date; write it as YYYYMMDD or "
+                                 "YYYY-MM-DD" % (sap_name, values[our_name]),
+                            v1=sap_name, v2=str(values[our_name]),
+                            parameter="ORDER_HEADER_IN", fld=sap_name)]}
         if values:
             store.update(ctx.conn, so, keys, values, user=ctx.user)
             changed = True
@@ -1153,6 +1170,36 @@ class BehaviourRules:
         return None
 
 
+class _Refused(Exception):
+    """A BAPI answered with an error, so what it wrote before that goes."""
+
+
+def _run(ctx, module: dict, params: dict) -> Tuple[dict, bool]:
+    """One function module's answer, and whether what it wrote was kept.
+
+    A BAPI that answers an error has changed nothing, and answers it in
+    RETURN. A `SapError` is how the layers below refuse a value - a G/L
+    account too long for its field - so it becomes a row there as well, and
+    not the HTTP error it is to an OData client (#225). A function with no
+    RETURN table has nowhere to say it, so there it stays one.
+    """
+    result: dict = {}
+    try:
+        with ctx.conn.whole():
+            result = module["handler"](ctx, params)
+            rows = result.get("RETURN") or []
+            if any(row["TYPE"] in ("E", "A")
+                   for row in ([rows] if isinstance(rows, dict) else rows)):
+                raise _Refused()
+    except _Refused:
+        return result, False
+    except SapError as refused:
+        if not module["bapiret"]:
+            raise
+        return {"RETURN": [ret("E", refused.message, fld=refused.target)]}, False
+    return result, True
+
+
 def call(ctx, name: str, params: dict, protocol: str = "json",
          behaviour=None) -> dict:
     """Invoke a function module.  Raises SapError if it does not exist.
@@ -1174,8 +1221,8 @@ def call(ctx, name: str, params: dict, protocol: str = "json",
                                 rule["msg_id"], rule["number"])]}
     else:
         before = ctx.conn.total_changes
-        result = FUNCTIONS[resolved]["handler"](ctx, params or {})
-        if ctx.conn.total_changes > before:
+        result, kept = _run(ctx, FUNCTIONS[resolved], params or {})
+        if kept and ctx.conn.total_changes > before:
             # It wrote rows, so a real system would now be holding them for
             # a commit. Counted from the connection rather than judged from
             # the function's name: a test run and a refused call write none.

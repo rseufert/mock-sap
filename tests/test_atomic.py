@@ -208,5 +208,139 @@ class TestAChangesetMemberThatRaises(AtomicCase):
         self.assertEqual(self.held()[0], before[0] + 2)
 
 
+class PostingCase(AtomicCase):
+    """Documents the BAPIs and the IDocs write, which take several rows each."""
+
+    def rfc(self, name, params):
+        status, _, body = self.request("POST", "/sap/bc/rfc/" + name, body=params,
+                                       headers=self.csrf_token())
+        self.assertEqual(status, 200, body)
+        return body
+
+    def an_order(self, quantity="5"):
+        status, _, body = self.request(
+            "POST", SRV + "/A_SalesOrder", headers=self.csrf_token(),
+            body=dict(ORDER, to_Item=[dict(ITEM, RequestedQuantity=quantity)]))
+        self.assertEqual(status, 201, body)
+        return body["d"]["SalesOrder"]
+
+    def order(self, number):
+        return self.get(SRV + "/A_SalesOrder('%s')?$format=json" % number)[2]["d"]
+
+    def delivered(self, number):
+        """The delivery items against one order, as (item, quantity)."""
+        _, _, body = self.get(
+            "/sap/opu/odata/sap/API_OUTBOUND_DELIVERY_SRV/A_OutbDeliveryItem"
+            "?$filter=ReferenceSDDocument eq '%s'&$format=json" % number)
+        return [(r["ReferenceSDDocumentItem"], r["ActualDeliveredQtyInOrderQtyUnit"])
+                for r in body["d"]["results"]]
+
+    def delvry(self, *lines):
+        """Send a DELVRY07 of (order, position, quantity) lines; the receipt."""
+        body = ('<?xml version="1.0"?><DELVRY07><IDOC BEGIN="1"><EDI_DC40 SEGMENT="1">'
+                "<IDOCTYP>DELVRY07</IDOCTYP><MESTYP>DELVRY</MESTYP></EDI_DC40>"
+                '<E1EDL20 SEGMENT="1">%s</E1EDL20></IDOC></DELVRY07>' % "".join(
+                    '<E1EDL24 SEGMENT="1"><LFIMG>%s</LFIMG><VGBEL>%s</VGBEL>'
+                    "<VGPOS>%s</VGPOS></E1EDL24>" % (quantity, order, position)
+                    for order, position, quantity in lines))
+        status, _, receipt = self.request(
+            "POST", "/sap/bc/idoc", body=body,
+            headers=dict(self.csrf_token(), **{"Content-Type": "application/xml",
+                                               "Accept": "application/json"}))
+        self.assertEqual(status, 201, receipt)
+        return receipt
+
+
+class TestADelvryForTwoOrders(PostingCase):
+    """One order it cannot deliver takes the other back with it (#224)."""
+
+    def test_the_first_is_not_delivered_when_the_second_is_refused(self):
+        first, second = self.an_order(), self.an_order()
+        receipt = self.delvry((first, "000010", "1.000"), (second, "000010", "99999"))
+        self.assertEqual(receipt["STATUS"], "51")
+        self.assertIn(second, receipt["STATUS_TEXT"])
+        self.assertEqual(self.delivered(first), [])
+        self.assertEqual(self.order(first)["OverallDeliveryStatus"], "A")
+
+    def test_sent_again_corrected_it_delivers_each_once(self):
+        first, second = self.an_order(), self.an_order()
+        self.delvry((first, "000010", "1.000"), (second, "000010", "99999"))
+        receipt = self.delvry((first, "000010", "1.000"), (second, "000010", "5"))
+        self.assertEqual(receipt["STATUS"], "53")
+        self.assertEqual(self.delivered(first), [("000010", "1.000")])
+        self.assertEqual(self.delivered(second), [("000010", "5.000")])
+
+
+class TestABapiThatIsRefusedPartway(PostingCase):
+    """An `E` row in RETURN, and nothing written (#225)."""
+
+    def entries(self):
+        _, _, body = self.get("/_mock/state")
+        return {name: count for name, count in body.items()
+                if name.startswith(("A_JournalEntry", "A_OutbDelivery", "A_SalesOrder"))}
+
+    def refused(self, name, params):
+        before = self.entries()
+        self.rfc("BAPI_TRANSACTION_COMMIT", {})
+        answer = self.rfc(name, params)
+        self.assertEqual({m["TYPE"] for m in answer["RETURN"]}, {"E"}, answer)
+        self.assertEqual(self.entries(), before)
+        # nor does a rollback after it have anything to own up to
+        self.assertEqual(
+            self.rfc("BAPI_TRANSACTION_ROLLBACK", {})["RETURN"]["TYPE"], "S")
+        return answer["RETURN"]
+
+    def test_a_journal_entry_with_a_bad_second_line(self):
+        rows = self.refused("BAPI_ACC_DOCUMENT_POST", {
+            "DOCUMENTHEADER": {"COMP_CODE": "1710"},
+            "ACCOUNTGL": [{"ITEMNO_ACC": "1", "GL_ACCOUNT": "400000"},
+                          {"ITEMNO_ACC": "2", "GL_ACCOUNT": "12345678901"}],
+            "CURRENCYAMOUNT": [
+                {"ITEMNO_ACC": "1", "CURRENCY": "EUR", "AMT_DOCCUR": "100.00"},
+                {"ITEMNO_ACC": "2", "CURRENCY": "EUR", "AMT_DOCCUR": "-100.00"}]})
+        self.assertIn("GLAccount", rows[0]["MESSAGE"] + rows[0]["FIELD"])
+
+    def test_an_order_change_with_one_item_that_is_not_there(self):
+        order = self.an_order()
+        self.refused("BAPI_SALESORDER_CHANGE", {
+            "SALESDOCUMENT": order,
+            "ORDER_HEADER_IN": {"PURCH_NO_C": "CHANGED"},
+            "ORDER_HEADER_INX": {"UPDATEFLAG": "U", "PURCH_NO_C": "X"},
+            "ORDER_ITEM_IN": [{"ITM_NUMBER": "000990", "REQ_QTY": "1"}],
+            "ORDER_ITEM_INX": [{"ITM_NUMBER": "000990", "UPDATEFLAG": "U",
+                                "REQ_QTY": "X"}]})
+        self.assertNotEqual(self.order(order)["PurchaseOrderByCustomer"], "CHANGED")
+
+    def deliver(self, *lines):
+        return "BAPI_OUTB_DELIVERY_CREATE_SLS", {"SALES_ORDER_ITEMS": [
+            dict(zip(("REF_DOC", "REF_ITEM", "DLV_QTY"), line)) for line in lines]}
+
+    def test_one_item_written_two_ways_is_one_item(self):
+        order = self.an_order()
+        answer = self.rfc(*self.deliver((order, "10", "2"),
+                                        (order.lstrip("0"), "000010", "1")))
+        self.assertTrue(answer["DELIVERY"], answer)
+        self.assertEqual(self.delivered(order), [("000010", "3.000")])
+        self.assertEqual(self.order(order)["OverallDeliveryStatus"], "B")
+
+    def test_two_lines_together_may_not_take_more_than_is_open(self):
+        order = self.an_order()
+        rows = self.refused(*self.deliver((order, "10", "3"), (order, "000010", "3")))
+        self.assertEqual(rows[0]["ROW"], 2)
+
+    def test_a_requested_date_is_read_the_way_sap_writes_one(self):
+        order = self.an_order()
+        for given in ("20270115", "2027-01-15"):
+            answer = self.rfc("BAPI_SALESORDER_CHANGE", self.requested(order, given))
+            self.assertEqual(answer["RETURN"][0]["TYPE"], "S", answer)
+            self.assertIn("1799971200000", self.order(order)["RequestedDeliveryDate"])
+        rows = self.refused("BAPI_SALESORDER_CHANGE", self.requested(order, "20271315"))
+        self.assertEqual(rows[0]["FIELD"], "REQ_DATE_H")
+
+    def requested(self, order, date):
+        return {"SALESDOCUMENT": order, "ORDER_HEADER_IN": {"REQ_DATE_H": date},
+                "ORDER_HEADER_INX": {"UPDATEFLAG": "U", "REQ_DATE_H": "X"}}
+
+
 if __name__ == "__main__":
     unittest.main()
