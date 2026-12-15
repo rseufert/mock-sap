@@ -164,6 +164,13 @@ def _open_items(conn, item_type: str = SUPPLIER_LINE) -> List[dict]:
     return [dict(row) for row in rows]
 
 
+def _credit_memo(item: dict) -> bool:
+    """Whether a supplier's open item is a credit memo: a debit on their
+    account, which `post_supplier_invoice` posts for one (#242)."""
+    return (item.get("AccountingDocumentItemType") == SUPPLIER_LINE
+            and item.get("DebitCreditCode") == "S")
+
+
 def _cleared_items(conn, item_type: str = SUPPLIER_LINE) -> List[dict]:
     """Items of one account type that something has already cleared."""
     rows = conn.execute(
@@ -1179,9 +1186,22 @@ def apply_statement(ctx, body: bytes, docnum: str = "") -> dict:
             # item out of `_open_items` for free; the payment is now posted
             # once per payee after every line has been read, so what is
             # already claimed is tracked here instead.
-            candidates = [item for item in _open_items(ctx.conn)
-                          if _item_key(item) not in claimed]
+            open_now = [item for item in _open_items(ctx.conn)
+                        if _item_key(item) not in claimed]
+            # A supplier's credit memo is money they owe us (#242). Paying
+            # one would post a second debit beside the first, so a payment
+            # line is matched to invoices only, and one that names nothing
+            # but credit memos says so.
+            candidates = [item for item in open_now if not _credit_memo(item)]
             matched = _match(ctx.conn, line, candidates)
+            if matched["item"] is None and not _quoted_by(ctx.conn, line, candidates):
+                memos = _quoted_by(ctx.conn, line,
+                                   [item for item in open_now if _credit_memo(item)])
+                if memos:
+                    matched["reason"] = (
+                        "this line's reference is %s, a credit memo: money the "
+                        "supplier owes us, which a payment does not pay"
+                        % _in_words([_named(item) for item, _ in memos]))
             if matched["item"] is None:
                 unprocessed.append((seq, {"LINE": line["line"],
                                           "REASON": matched["reason"]}))

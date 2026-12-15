@@ -512,6 +512,17 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
             item["_delivery_note"] = own.get(DELIVERY_NOTE, {}).get("BELNR", "")
             items.append(item)
 
+    # E1EDK01 BSART: INVO an invoice, CRME a credit memo (#242). Any other
+    # value would have posted as an invoice, money owed the wrong way round
+    # if the sender meant a credit memo, so it posts nothing.
+    kind = (header.get("BSART") or "INVO").strip().upper()
+    if kind not in ("INVO", "CRME"):
+        raise NotPosted("E1EDK01 BSART is %s, and an INVOIC is an invoice "
+                        "(INVO) or a credit memo (CRME), so this INVOIC posts "
+                        "nothing" % header.get("BSART"))
+    credit = kind == "CRME"
+    noun = "credit memo" if credit else "invoice"
+
     vendor = partners.get("LF") or partners.get("RS") or {}
     supplier = (vendor.get("PARTN") or vendor.get("LIFNR") or "").strip()
     if not supplier:
@@ -539,9 +550,12 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
         raise NotPosted("No E1EDS01 segment with SUMID 011 or 010 gives an "
                         "invoice total above zero, so this INVOIC bills nothing")
     if gross < 0:
-        raise NotPosted("E1EDS01 gives a total of %s, and an invoice for less "
-                        "than nothing owes the supplier nothing, so this "
-                        "INVOIC posts nothing" % gross)
+        # A credit memo is BSART CRME with a positive total, as SAP writes
+        # one: a negative total is neither (#242).
+        raise NotPosted("E1EDS01 gives a total of %s, and a %s is stated for "
+                        "more than nothing (a credit memo is BSART CRME with a "
+                        "positive total), so this INVOIC posts nothing"
+                        % (gross, noun))
     if tax is not None and tax < 0:
         # This mock's choice: SAP's page does not mention one. The lines and
         # the tax can still come to the total, so no balance check stops it.
@@ -591,6 +605,7 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
         receipts[position] = found
 
     invoice = {
+        "credit_memo": credit,
         "supplier": supplier,
         "reference": (references.get("009", {}).get("BELNR")
                       or header.get("BELNR") or ""),

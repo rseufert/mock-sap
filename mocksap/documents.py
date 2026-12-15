@@ -545,10 +545,22 @@ def post_supplier_invoice(ctx, invoice: Dict[str, Any]) -> Dict[str, Any]:
     its net plus its tax, or whose items do not add up to its net, would post
     an accounting document that does not balance, and that is the one thing FI
     will not write: `Unbalanced`, before anything is written.
+
+    A credit memo (`credit_memo` true, #242) is the same document the other
+    way round: the supplier's line is a debit, money they owe us, and the
+    expense and the input tax are credited back. Its amounts are stated
+    positive, as on an invoice. It names no invoice it corrects, and SAP makes
+    such a credit memo due on its baseline date, whatever terms it carries
+    (KBA 2873609 and 3683110): so no net days and no cash discount here.
     """
     supplier = str(invoice.get("supplier") or "")
     if not supplier:
         raise SapError("An invoice with no invoicing party cannot be posted", 400)
+    credit = bool(invoice.get("credit_memo"))
+    # +1 posts the supplier's line as a credit (an invoice: we owe them);
+    # -1 as a debit (a credit memo: they owe us).
+    side = -1 if credit else 1
+    what = "Credit memo" if credit else "Invoice"
 
     posting = str(invoice.get("posting_date") or _today())[:10]
     year = posting[:4]
@@ -582,29 +594,33 @@ def post_supplier_invoice(ctx, invoice: Dict[str, Any]) -> Dict[str, Any]:
         if not ok:
             raise SapError("NetPaymentDays is %s, which is not a whole number of days "
                            "from 0 to 999" % days, 400, target="NetPaymentDays")
+    if credit:
+        # Due on its baseline date, with no discount: see the docstring.
+        days = 0
+        discounts = {name: Decimal(0) for name in CASH_DISCOUNTS}
 
     # The payable is a credit to the supplier; the expense and the input tax
     # are the debits that balance it. Same shape as the entry a real invoice
     # posts, which is what makes the open item look like a real one.
     lines = [{
         "Supplier": supplier,
-        "Amount": -gross,
-        "Text": "Invoice %s" % (invoice.get("reference") or ""),
+        "Amount": -gross * side,
+        "Text": "%s %s" % (what, invoice.get("reference") or ""),
         "PaymentTerms": terms,
         "DueCalculationBaseDate": baseline,
         "PaymentBlockingReason": str(invoice.get("payment_block") or ""),
-        "NetPaymentDays": invoice.get("net_payment_days"),
+        "NetPaymentDays": days,
         "TransactionCurrency": currency,
         **discounts,
     }, {
-        "GLAccount": "0000400000", "Amount": net, "Text": "Expense",
+        "GLAccount": "0000400000", "Amount": net * side, "Text": "Expense",
         "TransactionCurrency": currency,
     }]
     if tax:
-        lines.append({"GLAccount": "0000154000", "Amount": tax,
+        lines.append({"GLAccount": "0000154000", "Amount": tax * side,
                       "Text": "Input tax", "TransactionCurrency": currency})
 
-    balance = balance_of(lines)
+    balance = balance_of(lines) * side
     if balance:
         raise Unbalanced(
             "Balance not zero: the total of %s %s is not the net of %s plus "
@@ -629,7 +645,7 @@ def post_supplier_invoice(ctx, invoice: Dict[str, Any]) -> Dict[str, Any]:
         "DocumentDate": invoice.get("document_date") or posting,
         "PostingDate": posting,
         "TransactionCurrency": currency,
-        "HeaderText": "Invoice %s" % (invoice.get("reference") or ""),
+        "HeaderText": "%s %s" % (what, invoice.get("reference") or ""),
         "ReferenceDocument": str(invoice.get("reference") or ""),
     }, lines)
 
@@ -644,8 +660,7 @@ def post_supplier_invoice(ctx, invoice: Dict[str, Any]) -> Dict[str, Any]:
         "DocumentCurrency": currency,
         "PaymentTerms": terms,
         "DueCalculationBaseDate": baseline,
-        "NetPaymentDays": int(invoice.get("net_payment_days")
-                              if invoice.get("net_payment_days") not in (None, "")
+        "NetPaymentDays": int(days if days not in (None, "")
                               else terms_of(terms).net_days),
         **discounts,
         "PaymentBlockingReason": str(invoice.get("payment_block") or ""),
@@ -655,7 +670,7 @@ def post_supplier_invoice(ctx, invoice: Dict[str, Any]) -> Dict[str, Any]:
         "BPBankAccountInternalID": str(invoice.get("bank_details") or "0001"),
         "SupplierInvoiceStatus": "5",        # RBSTAT 5: posted
         "AccountingDocumentType": "RE",
-        "SupplierInvoiceIsCreditMemo": "",
+        "SupplierInvoiceIsCreditMemo": "X" if credit else "",
         "ReverseDocument": "", "ReverseDocumentFiscalYear": "",
         "AccountingDocument": document,
     }, user=ctx.user)
