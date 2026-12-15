@@ -413,6 +413,7 @@ def _dispatch(ctx, svc, rest, method, opts, headers, body, xml) -> Response:
         if method == "GET":
             return _read_collection(ctx, svc, et, set_name, opts, headers=headers)
         if method == "POST":
+            _refuse_unless(capabilities(svc, et)[0], method, set_name, "creatable")
             return _create(ctx, svc, et, set_name, opts, body)
         raise SapError("Method %s is not allowed on entity set '%s'" % (method, set_name), 405)
 
@@ -523,6 +524,7 @@ def _dispatch(ctx, svc, rest, method, opts, headers, body, xml) -> Response:
                                 extra_where=join_where, extra_params=join_params,
                                 headers=headers)
     if method == "POST":
+        _refuse_unless(capabilities(target_svc, target)[0], method, target_set, "creatable")
         parent_keys = {remote: row[local] for local, remote in nav.join}
         return _create(ctx, target_svc, target, target_set, opts, body, parent_keys)
     raise SapError("Method %s is not allowed on '%s'" % (method, nav_segment), 405)
@@ -588,9 +590,9 @@ def _refuse_writes(svc, method: str, set_name: str) -> None:
 def _refuse_unless(allowed: bool, method: str, set_name: str, facet: str) -> None:
     """Refuse a write `$metadata` says the set does not take (#227).
 
-    A posted document is the one case today: changed or deleted, it no longer
-    agrees with the accounting document and open item it posted, and a client
-    that did it here would be refused by SAP.
+    A posted document is the one case today: changed, deleted or given a line
+    of its own (#248), it no longer agrees with the accounting document and
+    open item it posted, and a client that did it here would be refused by SAP.
     """
     if allowed:
         return
