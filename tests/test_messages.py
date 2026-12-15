@@ -37,6 +37,20 @@ class MessageCase(MockServerCase):
         return [head] + list(details)
 
 
+class TestADateThatIsNoDate(MessageCase):
+    def test_a_date_past_the_calendar_is_400_not_500(self):
+        """#230: /Date(BIG)/ overflowed the date arithmetic into a 500."""
+        for value in ("/Date(99999999999999999999)/", "/Date(253402300800000)/",
+                      "/Date(-99999999999999999)/"):
+            with self.subTest(value=value):
+                status, _, body = self.request(
+                    "POST", SRV + "/A_SalesOrder", headers=self.csrf_token(),
+                    body=self.order_payload(RequestedDeliveryDate=value))
+                self.assertEqual(status, 400, body)
+                self.assertIn("Invalid value '%s' for property 'RequestedDeliveryDate'"
+                              % value, body["error"]["message"]["value"])
+
+
 class TestWarningsFromData(MessageCase):
     def test_a_delivery_date_in_the_past_is_moved_and_reported(self):
         headers = self.csrf_token()
