@@ -41,6 +41,28 @@ class HeadIsGetWithoutTheBody(MockServerCase):
                 self.assertEqual(headers.get("Content-Length"), str(len(got_body)))
                 self.assertEqual(headers.get("Content-Type"), got_headers.get("Content-Type"))
 
+    def add_rule(self, **rule):
+        status, _, _ = self.request("POST", "/_mock/faults", body=dict(rule, match="A_SalesOrder"))
+        self.assertEqual(status, 201)
+        self.addCleanup(self.request, "DELETE", "/_mock/faults")
+
+    def test_a_fault_rule_for_head_fires_on_head_and_not_on_get(self):
+        """Matched on the method sent: with HEAD routed as GET, a HEAD rule was
+        taken and never fired."""
+        self.add_rule(method="HEAD", status=503, count=1)
+        self.assertEqual(self.request("GET", SRV + "/A_SalesOrder?$top=1", raw=True)[0], 200)
+        self.assertEqual(self.request("HEAD", SRV + "/A_SalesOrder?$top=1", raw=True)[0], 503)
+        self.assertEqual(self.request("HEAD", SRV + "/A_SalesOrder?$top=1", raw=True)[0], 200)
+
+    def test_a_fault_rule_for_get_covers_head(self):
+        self.add_rule(method="GET", status=503, count=1)
+        self.assertEqual(self.request("HEAD", SRV + "/A_SalesOrder?$top=1", raw=True)[0], 503)
+        self.assertEqual(self.request("GET", SRV + "/A_SalesOrder?$top=1", raw=True)[0], 200)
+
+    def test_a_fault_rule_for_post_does_not_cover_head(self):
+        self.add_rule(method="POST", status=503, count=1)
+        self.assertEqual(self.request("HEAD", SRV + "/A_SalesOrder?$top=1", raw=True)[0], 200)
+
     def test_options_still_lists_it(self):
         status, headers, _ = self.request("OPTIONS", SRV + "/", raw=True)
         self.assertIn("HEAD", headers.get("Allow", ""))

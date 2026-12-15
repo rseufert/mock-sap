@@ -1249,6 +1249,10 @@ curl -X POST http://127.0.0.1:8000/_mock/faults -H 'Content-Type: application/js
 curl -X DELETE http://127.0.0.1:8000/_mock/faults     # clear all rules
 ```
 
+A rule's `method` is matched against the method the client sent. A `GET` rule
+covers `HEAD` too, since `HEAD` is `GET` without the body, and a `HEAD` asked
+for spends one of its `count`. A `HEAD` rule covers `HEAD` alone.
+
 Or globally, at startup: `--latency-ms 250 --error-rate 0.05`.
 
 Every one of these is a *transport* failure. For the application-level kind, where
