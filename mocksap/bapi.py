@@ -98,17 +98,38 @@ def _date_in(value) -> Optional[str]:
     return documents.as_date(text).isoformat()
 
 
-def _num(value, default=0):
-    """One ABAP numeric field, as a decimal.
+class Unreadable(SapError):
+    """A number a caller sent that is not one, with where in the call it was."""
+
+    def __init__(self, message, target, parameter="", row=0):
+        super().__init__(message, 400, target=target)
+        self.parameter, self.row = parameter, row
+
+
+def _num(struct, name, default=0, parameter: str = "", row: int = 0,
+         quantity: bool = False):
+    """One ABAP numeric field, as a decimal; `default` when it is left out.
 
     A BAPI's quantities and amounts arrive as the characters a caller typed,
     and they stay decimal from here: a quantity that multiplies a price must
     not pick up a binary rounding error on the way through this layer.
+
+    What is there and cannot be read is refused and not taken as `default`: an
+    amount of `1,000.00` was posted as nothing, and answered as posted (#226).
     """
+    value = field(struct, name, None)
     try:
-        return money.of(value, default=str(default))
+        number = money.of(value, default=str(default))
+        readable = number.is_finite()
     except (TypeError, ValueError):
-        return money.of(default)
+        readable = False
+    if not readable:
+        raise Unreadable("%s '%s' is not a number; write it like 1234.56"
+                         % (name, value), name, parameter, row)
+    if quantity and number < 0:
+        raise Unreadable("%s %s is less than nothing" % (name, value),
+                         name, parameter, row)
+    return number
 
 
 # --------------------------------------------------------------------------
@@ -184,8 +205,10 @@ def _so_create(ctx, params):
                 ret("E", "Material %s does not exist" % material, "V1", "033",
                     v1=material, row=index, parameter="ORDER_ITEMS_IN", fld="MATERIAL"))
             continue
-        qty = _num(field(item, "REQ_QTY", field(item, "TARGET_QTY", 1)), 1.0)
-        price = (_num(field(item, "COND_VALUE", 0))
+        at = {"parameter": "ORDER_ITEMS_IN", "row": index}
+        named = "TARGET_QTY" if field(item, "REQ_QTY", None) is None else "REQ_QTY"
+        qty = _num(item, named, 1, quantity=True, **at)
+        price = (_num(item, "COND_VALUE", **at)
                  or money.at(qty * 100, money.CURRENCY_SCALE))
         payload_items.append({
             "SalesOrderItem": str(field(item, "ITM_NUMBER", "")).strip() or None,
@@ -303,16 +326,17 @@ def _po_create(ctx, params):
 
     po_items = []
     for index, item in enumerate(items, start=1):
+        at = {"parameter": "POITEM", "row": index}
         po_items.append({
             "PurchaseOrderItem": str(field(item, "PO_ITEM", "")).strip() or None,
             "Material": str(field(item, "MATERIAL", "")),
             "PurchaseOrderItemText": str(field(item, "SHORT_TEXT", "")),
             "Plant": str(field(item, "PLANT", "")),
             "StorageLocation": str(field(item, "STGE_LOC", "")),
-            "OrderQuantity": _num(field(item, "QUANTITY", 1), 1.0),
+            "OrderQuantity": _num(item, "QUANTITY", 1, quantity=True, **at),
             "PurchaseOrderQuantityUnit": str(field(item, "PO_UNIT", "PC")) or "PC",
-            "NetPriceAmount": _num(field(item, "NET_PRICE", 0)),
-            "NetPriceQuantity": _num(field(item, "PRICE_UNIT", 1), 1.0),
+            "NetPriceAmount": _num(item, "NET_PRICE", **at),
+            "NetPriceQuantity": _num(item, "PRICE_UNIT", 1, quantity=True, **at),
             "DocumentCurrency": str(field(header, "CURRENCY", "EUR")) or "EUR",
             "TaxCode": str(field(item, "TAX_CODE", "V1")),
         })
@@ -382,21 +406,23 @@ def _delivery_create(ctx, params):
         if order.zfill(10) != number.zfill(10):
             return {"DELIVERY": "", "RETURN": [ret(
                 "E", "All items must belong to one sales order in this mock", "VL", "561")]}
-        asked.append((index, item, _num(field(line, "DLV_QTY", 0))))
+        asked.append((index, item, _num(line, "DLV_QTY", quantity=True, row=index,
+                                        parameter="SALES_ORDER_ITEMS")))
 
     order = documents.sales_order(ctx, number)
     if order is None:
         return {"DELIVERY": "", "RETURN": [ret(
             "E", "Sales order %s does not exist" % number, "V1", "555", v1=number)]}
 
-    items = {item["SalesOrderItem"]: item for item in documents.order_items(ctx, order)}
+    items = {item["SalesOrderItem"].zfill(6): item
+             for item in documents.order_items(ctx, order)}
     # What is open is what the order has not had yet, over every delivery
     # against it - so a BAPI cannot deliver 10 twice against an order for 10
     # by asking twice, which it could while "open" meant the order quantity.
     already = documents.delivered_so_far(ctx, order)
     selected, messages = {}, []
     for index, position, quantity in asked:
-        item = items.get(position) or items.get(position.zfill(6))
+        item = items.get(position.zfill(6))
         if item is None:
             messages.append(ret("E", "Item %s does not exist in order %s"
                                 % (position, number), "V1", "555", row=index))
@@ -419,9 +445,9 @@ def _delivery_create(ctx, params):
             continue
         # Two lines for one item are one delivery item for what they add up
         # to, and the second has only what the first left open.
-        position = item["SalesOrderItem"]
-        already[position] = already.get(position, 0) + quantity
-        selected[position] = selected.get(position, 0) + quantity
+        given = item["SalesOrderItem"]
+        already[given] = already.get(given, 0) + quantity
+        selected[position.zfill(6)] = selected.get(position.zfill(6), 0) + quantity
 
     if any(m["TYPE"] == "E" for m in messages):
         return {"DELIVERY": "", "RETURN": messages}
@@ -443,8 +469,10 @@ def _acc_document_post(ctx, params):
     # them in tables of their own, and so does this.
     payables = param(params, "ACCOUNTPAYABLE") or []
     receivables = param(params, "ACCOUNTRECEIVABLE") or []
-    amounts = {str(field(a, "ITEMNO_ACC", "")).strip(): a
-               for a in (param(params, "CURRENCYAMOUNT") or [])}
+    amounts, rows_of = {}, {}
+    for index, row in enumerate(param(params, "CURRENCYAMOUNT") or [], start=1):
+        number = str(field(row, "ITEMNO_ACC", "")).strip()
+        amounts[number], rows_of[number] = row, index
 
     company = str(field(header, "COMP_CODE", "")).strip()
     if not company:
@@ -485,7 +513,8 @@ def _acc_document_post(ctx, params):
         currency = str(field(amount_row, "CURRENCY", currency)) or currency
         lines.append({
             "GLAccount": str(field(account, "GL_ACCOUNT", "")),
-            "Amount": _num(field(amount_row, "AMT_DOCCUR", 0)),
+            "Amount": _num(amount_row, "AMT_DOCCUR", row=rows_of.get(number, 0),
+                           parameter="CURRENCYAMOUNT"),
             "Text": str(field(account, "ITEM_TEXT", "")),
             "CostCenter": str(field(account, "COSTCENTER", "")),
             "ProfitCenter": str(field(account, "PROFIT_CTR", "")),
@@ -510,7 +539,8 @@ def _acc_document_post(ctx, params):
             currency = str(field(amount_row, "CURRENCY", currency)) or currency
             lines.append({
                 "GLAccount": str(field(row, "GL_ACCOUNT", "")),
-                "Amount": _num(field(amount_row, "AMT_DOCCUR", 0)),
+                "Amount": _num(amount_row, "AMT_DOCCUR", row=rows_of[number],
+                               parameter="CURRENCYAMOUNT"),
                 "Text": str(field(row, "ITEM_TEXT", "")),
                 who: str(field(row, "VENDOR_NO" if who == "Supplier" else "CUSTOMER", "")),
                 # what the line is due on, and what stops it being paid
@@ -698,7 +728,7 @@ def _bp_address_fields(address) -> dict:
 @function("BAPI_CUSTOMER_GETLIST", "CustomerGetList")
 def _customer_getlist(ctx, params):
     bp = ENTITY_TYPES["A_BusinessPartner"]
-    max_rows = int(_num(param(params, "MAXROWS", 0), 0))
+    max_rows = int(_num(params, "MAXROWS"))
     wanted = [str(field(row, "SIGN", "I")) and str(field(row, "LOW", ""))
               for row in (param(params, "IDRANGE") or [])]
     wanted = [value.lstrip("0") or value for value in wanted if value]
@@ -1032,8 +1062,8 @@ def _rfc_read_table(ctx, params):
         wanted = list(columns)
 
     where, binds = _options_where(et, param(params, "OPTIONS") or [])
-    skip = int(_num(param(params, "ROWSKIPS", 0), 0))
-    count = int(_num(param(params, "ROWCOUNT", 0), 0))
+    skip = int(_num(params, "ROWSKIPS"))
+    count = int(_num(params, "ROWCOUNT"))
     rows = store.query(ctx.conn, et, where, binds, "", count or None, skip or None)
 
     # width per field, the way the dictionary would define it
@@ -1196,7 +1226,10 @@ def _run(ctx, module: dict, params: dict) -> Tuple[dict, bool]:
     except SapError as refused:
         if not module["bapiret"]:
             raise
-        return {"RETURN": [ret("E", refused.message, fld=refused.target)]}, False
+        return {"RETURN": [ret(
+            "E", refused.message, fld=refused.target,
+            parameter=getattr(refused, "parameter", ""),
+            row=getattr(refused, "row", 0))]}, False
     return result, True
 
 

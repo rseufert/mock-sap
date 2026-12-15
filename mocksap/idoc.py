@@ -177,17 +177,18 @@ def _deliver(ctx, delivered: Dict[str, Dict[str, Any]], announced: str) -> List[
                             "MESSAGE": outcome.delivery_message(order, "", "")})
             continue
 
-        items = {item["SalesOrderItem"]: item for item in documents.order_items(ctx, row)}
+        items = {item["SalesOrderItem"].zfill(6): item
+                 for item in documents.order_items(ctx, row)}
         # A position the order does not have delivers nothing either, and
         # saying so beats dropping the line and reporting on the ones that
         # were left - which, when none were, was a delivery of nothing
-        # reported as a delivery.
-        missing = [position for position in positions if position not in items]
-        if missing and len(missing) == len(positions):
-            applied.append({"SALESORDER": row["SalesOrder"], "STATUS": "",
-                            "ITEM": missing[0],
-                            "MESSAGE": outcome.delivery_message(
-                                row["SalesOrder"], "", "", missing[0])})
+        # reported as a delivery. Each is named, beside what did move (#226).
+        missing = [{"SALESORDER": row["SalesOrder"], "STATUS": "", "ITEM": position,
+                    "MESSAGE": outcome.delivery_message(
+                        row["SalesOrder"], "", "", position)}
+                   for position in positions if position not in items]
+        if len(missing) == len(positions):
+            applied += missing
             continue
         known = announced and store.get(
             ctx.conn, ENTITY_TYPES["A_OutbDeliveryHeader"],
@@ -219,6 +220,7 @@ def _deliver(ctx, delivered: Dict[str, Dict[str, Any]], announced: str) -> List[
         if created:
             entry["DELIVERY"] = created
         applied.append(entry)
+        applied += missing
     return applied
 
 
@@ -243,11 +245,20 @@ def _apply_delivery(ctx, body: bytes, docnum: str = "") -> List[dict]:
         position = values.get("VGPOS", "").strip()
         if not order or not position:
             continue
-        try:
-            quantity = money.of(values.get("LFIMG") or values.get("LGMNG"))
-        except ValueError:
-            quantity = Decimal(0)
-        delivered.setdefault(order, {})[position] = quantity
+        # 4722 and 0000004722 are one order, and 10 and 000010 one position of
+        # it. One named twice is delivered what the two add up to.
+        order = next((seen for seen in delivered
+                      if seen.zfill(10) == order.zfill(10)), order)
+        position = position.zfill(6)
+        name = "LFIMG" if values.get("LFIMG") else "LGMNG"
+        quantity = _stated_number(values.get(name), "E1EDL24 %s of position %s"
+                                  % (name, position), "DELVRY") or Decimal(0)
+        if quantity < 0:
+            raise NotPosted("E1EDL24 %s of position %s is %s, and a quantity "
+                            "cannot be less than nothing, so this DELVRY posts "
+                            "nothing" % (name, position, values[name]))
+        positions = delivered.setdefault(order, {})
+        positions[position] = positions.get(position, Decimal(0)) + quantity
 
     # the delivery the IDoc describes, if it names one
     announced = ""
@@ -334,7 +345,7 @@ def _money_or_none(raw):
         return None
 
 
-def _stated_number(raw, where):
+def _stated_number(raw, where, mestyp="INVOIC"):
     """What the IDoc states there, None if it states nothing, or no posting.
 
     A value that is there and is not a number is not a missing one. Passed
@@ -344,9 +355,9 @@ def _stated_number(raw, where):
     if not raw:
         return None
     value = _money_or_none(raw)
-    if value is None:
-        raise NotPosted("%s is %s, which is not a number, so this INVOIC "
-                        "posts nothing" % (where, raw))
+    if value is None or not value.is_finite():
+        raise NotPosted("%s is %s, which is not a number, so this %s "
+                        "posts nothing" % (where, raw, mestyp))
     return value
 
 
