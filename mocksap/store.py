@@ -244,14 +244,44 @@ def _context(user: str) -> dict:
     }
 
 
+# The control information a V4 read puts on an entity, and so all that a client
+# sending back what it read can be echoing. Passed over, and nothing else: an
+# `@odata.bind` the mock ignored, or a misspelt annotation, would be a write
+# answered 204 that did not do what was asked (#250).
+_ECHOED_CONTROL_INFORMATION = ("@odata.context", "@odata.etag", "@odata.id")
+
+
+def _echoed_control_information(et: EntityType, key: str) -> bool:
+    if key in _ECHOED_CONTROL_INFORMATION:
+        return True
+    name, _, annotation = key.partition("@")
+    return annotation == "odata.type" and et.prop(name) is not None
+
+
 def split_payload(et: EntityType, payload: dict):
     """Separate flat properties from navigation properties (deep insert)."""
     flat, deep = {}, {}
     for key, value in payload.items():
         if key in ("__metadata", "__count", "__deferred"):
             continue
+        if "@odata." in key:
+            if _echoed_control_information(et, key):
+                continue
+            if key.endswith("@odata.bind"):
+                raise SapError(
+                    "'%s' asks for a link to be bound, and this mock does not bind "
+                    "links with @odata.bind: nothing was written" % key, 501,
+                    code="/IWBEP/CX_MGW_NOT_IMPL_EXC", target=key)
+            raise SapError(
+                "'%s' is not control information this service reads, nor a "
+                "property: nothing was written" % key, 400, target=key)
         nav = et.nav(key)
         if nav is not None:
+            if isinstance(value, dict) and set(value) == {"__deferred"}:
+                # What a read gives for a link it did not expand: a pointer,
+                # not entities. Sent back with the rest of what was read, it
+                # asks for nothing to be written (#250).
+                continue
             if isinstance(value, dict) and "results" in value:
                 value = value["results"]
             if isinstance(value, dict):

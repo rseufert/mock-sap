@@ -444,7 +444,8 @@ def _dispatch(ctx, svc, rest, method, opts, headers, body, xml) -> Response:
             _refuse_unless(capabilities(svc, et)[1], method, set_name, "updatable")
             _check_if_match(ctx, et, keys, headers)
             payload = _json_body(body)
-            check_writable(et, payload, creating=False)
+            check_writable(et, payload, creating=False,
+                           existing=store.get(ctx.conn, et, keys))
             store.update(ctx.conn, et, keys, payload, merge=(method != "PUT"), user=ctx.user)
             warnings = sap_messages.after_write(ctx.conn, et, keys)
             etag = etag_for(et, store.get(ctx.conn, et, keys))

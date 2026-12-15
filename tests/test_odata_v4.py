@@ -216,6 +216,51 @@ class TestV4Writes(V4Case):
         self.assertEqual(int(before), int(after))
 
 
+class TestAnEntitySentBackAsItWasRead(V4Case):
+    """#250: a V4 read carries `@odata.context` and `@odata.etag`, and
+    read-only properties; sent back with one change, it was refused for both."""
+
+    def test_the_change_is_taken_and_a_changed_read_only_property_is_not(self):
+        order = self.an_order()["SalesOrder"]
+        path = V4 + "/SalesOrder('%s')" % order
+        headers = dict(self.csrf_token(), **{"If-Match": "*"})
+        _, _, read = self.get(path)
+        self.assertIn("@odata.etag", read)
+        status, _, answer = self.request("PATCH", path, headers=headers,
+                                         body=dict(read, PurchaseOrderByCustomer="RT-250"))
+        self.assertEqual(status, 204, answer)
+        self.assertEqual(self.get(path)[2]["PurchaseOrderByCustomer"], "RT-250")
+        _, _, read = self.get(path)
+        status, _, answer = self.request("PATCH", path, headers=headers,
+                                         body=dict(read, TotalNetAmount="1.00"))
+        self.assertEqual(status, 400, answer)
+        self.assertEqual(self.get(path)[2]["TotalNetAmount"], read["TotalNetAmount"])
+
+    def test_only_echoed_control_information_is_passed_over(self):
+        """An @odata.bind or a misspelt annotation was taken silently: a 204
+        for a write that did not do what was asked."""
+        order = self.an_order()["SalesOrder"]
+        path = V4 + "/SalesOrder('%s')" % order
+        headers = dict(self.csrf_token(), **{"If-Match": "*"})
+        _, _, read = self.get(path)
+        for extra, status in (({"to_Item@odata.bind": ["SalesOrderItem(SalesOrder='%s',"
+                                                       "SalesOrderItem='10')" % order]}, 501),
+                              ({"PurchaseOrderByCustomer@odata.bogus": "x"}, 400),
+                              ({"@odata.nextLink": "x"}, 400)):
+            with self.subTest(extra=extra):
+                got, _, answer = self.request("PATCH", path, headers=headers, body=dict(
+                    extra, PurchaseOrderByCustomer="NOT-WRITTEN"))
+                self.assertEqual(got, status, answer)
+                self.assertEqual(self.get(path)[2]["PurchaseOrderByCustomer"],
+                                 read["PurchaseOrderByCustomer"])
+        got, _, answer = self.request("PATCH", path, headers=headers, body={
+            "@odata.context": read["@odata.context"], "@odata.id": "x",
+            "@odata.etag": read["@odata.etag"], "TotalNetAmount@odata.type": "#Decimal",
+            "PurchaseOrderByCustomer": "ECHOED"})
+        self.assertEqual(got, 204, answer)
+        self.assertEqual(self.get(path)[2]["PurchaseOrderByCustomer"], "ECHOED")
+
+
 class TestV4BusinessPartner(V4Case):
     def test_second_v4_service(self):
         status, _, body = self.get(BP4 + "/BusinessPartner?$top=1&$expand=to_BusinessPartnerAddress")

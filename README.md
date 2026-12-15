@@ -871,6 +871,24 @@ declares `Product` not deletable, and a `DELETE` of one is `405`. No source
 was found for what the real services allow, so this is the narrowest rule that
 keeps a document and what it posted in step.
 
+**A read-only property sent back unchanged is let through**
+([#250](https://github.com/rseufert/mock-sap/issues/250)). A client can read an
+entity, change one field and send the whole of it back with `PUT`, `PATCH` or
+`MERGE`, as SAP's Cloud SDK does when told to replace with `PUT`. A read-only
+property in that body is compared with what is stored, as stored, so `1190.00`
+and `1190.000`, or a date as `/Date(...)/` and as ISO, are the same value. If
+it is the same it changes nothing and is accepted; if it differs it is `400` as
+before, naming the property, and nothing is written. Links a read did not
+expand (`{"__deferred": ...}`) and V4 control information (`@odata.context`,
+`@odata.etag`, `@odata.id` and a property's `@odata.type`) are passed over; any
+other `@odata.` key is refused, `@odata.bind` with `501` because this mock binds
+no links that way. A stale value is still a change: a `LastChangeDate` read
+before someone else's write is `412`, saying the entity changed after it was
+read. The round trip is for a read without `$expand`: an expanded navigation
+sent back is a deep update, which this mock does not do (`501`). What
+SAP Gateway does here was not found in a source either; this is the forgiving
+choice.
+
 **It is read-only, as the real service is.** A `POST`, `PATCH` or `DELETE` is
 refused with 405 and `$metadata` says `sap:creatable="false"`. An item is
 blocked by blocking its supplier invoice, and cleared by a payment and a bank
