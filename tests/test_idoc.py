@@ -624,6 +624,58 @@ class TestInvoiceAndDelivery(MockServerCase):
         status, _, _ = self.generate("INVOIC", "9999999999")
         self.assertEqual(status, 404)
 
+    BILLING = "/sap/opu/odata/sap/API_BILLING_DOCUMENT_SRV"
+
+    def billing_documents_of(self, order):
+        _, _, body = self.get(self.BILLING + "/A_BillingDocumentItem?$filter=SalesDocument eq "
+                              "'%s'&$format=json" % order)
+        return sorted({row["BillingDocument"] for row in body["d"]["results"]})
+
+    def test_an_order_is_billed_once_however_often_its_invoic_is_generated(self):
+        """#228: each call made another billing document, and another receivable."""
+        order = self.an_undelivered_order()["SalesOrder"]
+        _, _, first = self.generate("INVOIC", order)
+        _, _, second = self.generate("INVOIC", order)
+        self.assertEqual((second["billing_document"], second["accounting_document"]),
+                         (first["billing_document"], first["accounting_document"]))
+        self.assertEqual(self.billing_documents_of(order), [first["billing_document"]])
+        self.assertNotEqual(second["docnum"], first["docnum"])
+        self.assertEqual(ET.fromstring(second["xml"]).find(".//E1EDS01/SUMME").text,
+                         ET.fromstring(first["xml"]).find(".//E1EDS01/SUMME").text)
+
+    def test_a_billing_that_fails_partway_leaves_no_document_to_render(self):
+        """The journal entry failing leaves no billing document behind, so the
+        next call bills the order properly rather than rendering a document
+        with no accounting document and no receivable."""
+        from unittest import mock
+        from mocksap import documents
+        order = self.an_undelivered_order()["SalesOrder"]
+
+        def fails(*args, **kwargs):
+            raise RuntimeError("the journal entry could not be posted")
+
+        with mock.patch.object(documents, "post_journal_entry", fails):
+            status, _, _ = self.generate("INVOIC", order)
+        self.assertEqual(status, 500)
+        self.assertEqual(self.billing_documents_of(order), [])
+
+        status, _, generated = self.generate("INVOIC", order)
+        self.assertEqual(status, 201)
+        self.assertEqual(self.billing_documents_of(order), [generated["billing_document"]])
+        self.assertRegex(generated["accounting_document"], r"^\d{10}$")
+
+    def test_an_order_billed_in_the_seed_is_rendered_from_its_document(self):
+        _, _, body = self.get(self.BILLING + "/A_BillingDocument?$top=1&$expand=to_Item"
+                              "&$format=json")
+        seeded = body["d"]["results"][0]
+        order = seeded["to_Item"]["results"][0]["SalesDocument"]
+        _, _, generated = self.generate("INVOIC", order)
+        self.assertEqual(generated["billing_document"], seeded["BillingDocument"])
+        self.assertEqual(self.billing_documents_of(order), [seeded["BillingDocument"]])
+        root = ET.fromstring(generated["xml"])
+        self.assertEqual(Decimal(root.find(".//E1EDK04/MWSBT").text),
+                         Decimal(seeded["TotalTaxAmount"]))
+
     def test_generated_idocs_are_filed(self):
         order = self.an_order()
         for mestyp in ("INVOIC", "DELVRY"):
@@ -635,6 +687,32 @@ class TestInvoiceAndDelivery(MockServerCase):
         _, _, invoices = self.get("/_mock/idocs?mestyp=INVOIC")
         self.assertTrue(invoices["results"])
         self.assertTrue(all(r["mestyp"] == "INVOIC" for r in invoices["results"]))
+
+
+class EveryOrderBilled(MockServerCase):
+    """A server of its own: it bills every order, which fills the IDoc list."""
+
+    generate = TestInvoiceAndDelivery.generate
+    BILLING = TestInvoiceAndDelivery.BILLING
+
+    def test_every_billing_document_s_tax_is_its_items_taxes(self):
+        """#228: the header rounded the tax once on the net total and each item
+        rounded its own, and nine of the seeded orders differed by a cent."""
+        _, _, orders = self.get(SRV + "/A_SalesOrder?$format=json&$top=100")
+        for order in orders["d"]["results"]:
+            status, _, _ = self.generate("INVOIC", order["SalesOrder"])
+            self.assertEqual(status, 201)
+        _, _, body = self.get(self.BILLING + "/A_BillingDocument?$expand=to_Item"
+                              "&$format=json&$top=1000")
+        self.assertGreaterEqual(len(body["d"]["results"]), len(orders["d"]["results"]))
+        for document in body["d"]["results"]:
+            with self.subTest(document=document["BillingDocument"]):
+                items = document["to_Item"]["results"]
+                self.assertEqual(Decimal(document["TotalTaxAmount"]),
+                                 sum((Decimal(i["TaxAmount"]) for i in items), Decimal(0)))
+                self.assertEqual(Decimal(document["TotalGrossAmount"]),
+                                 Decimal(document["TotalNetAmount"])
+                                 + Decimal(document["TotalTaxAmount"]))
 
 
 class TestTellingASupplierWhatWasPaid(MockServerCase):

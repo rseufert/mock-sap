@@ -861,7 +861,9 @@ def seed_documents(conn: sqlite3.Connection, rnd: random.Random, today: _dt.date
         billing_no += 1
         billed = shipped + _dt.timedelta(days=rnd.randint(1, 5))
         net = sum((money.of(item["NetAmount"]) for item in items), Decimal(0))
-        tax = money.at(net * documents.TAX_RATE, money.CURRENCY_SCALE)
+        # The items' taxes added up, as a billing document made later is (#228).
+        tax = sum((money.at(money.of(item["NetAmount"]) * documents.TAX_RATE,
+                            money.CURRENCY_SCALE) for item in items), Decimal(0))
         accounting = str(accounting_no).zfill(10)
         accounting_no += 1
         fiscal_year = str(billed.year)
