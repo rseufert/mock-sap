@@ -19,13 +19,13 @@ CUBE = ("/sap/opu/odata/sap/API_OPLACCTGDOCITEMCUBE_SRV"
 
 def invoic(reference="SUP-2026-0001", supplier="1000009", gross="1190.00",
            net="1000.00", tax="190.00", terms="NT30", date="20260926",
-           purchase_order="4500000100", mestyp="INVOIC"):
+           purchase_order="4500000100", mestyp="INVOIC", bsart="INVO"):
     return (
         '<?xml version="1.0" encoding="utf-8"?><INVOIC02><IDOC BEGIN="1">'
         '<EDI_DC40 SEGMENT="1"><IDOCTYP>INVOIC02</IDOCTYP>'
         "<MESTYP>%s</MESTYP></EDI_DC40>"
         '<E1EDK01 SEGMENT="1"><CURCY>EUR</CURCY><ZTERM>%s</ZTERM>'
-        "<BELNR>%s</BELNR><BSART>INVO</BSART></E1EDK01>"
+        "<BELNR>%s</BELNR><BSART>%s</BSART></E1EDK01>"
         '<E1EDK02 SEGMENT="1"><QUALF>009</QUALF><BELNR>%s</BELNR></E1EDK02>'
         '<E1EDK03 SEGMENT="1"><IDDAT>012</IDDAT><DATUM>%s</DATUM></E1EDK03>'
         '<E1EDKA1 SEGMENT="1"><PARVW>LF</PARVW><PARTN>%s</PARTN>'
@@ -39,7 +39,7 @@ def invoic(reference="SUP-2026-0001", supplier="1000009", gross="1190.00",
         "</E1EDP01>"
         '<E1EDS01 SEGMENT="1"><SUMID>011</SUMID><SUMME>%s</SUMME></E1EDS01>'
         "</IDOC></INVOIC02>"
-    ) % (mestyp, terms, reference, reference, date, supplier, supplier,
+    ) % (mestyp, terms, reference, bsart, reference, date, supplier, supplier,
          tax, purchase_order, net, gross)
 
 

@@ -1022,6 +1022,7 @@ _SUPPLIER_INVOICE = {
     "PaymentBlockingReason": "payment_block",
     "PaymentMethod": "payment_method",
     "BPBankAccountInternalID": "bank_details",
+    "SupplierInvoiceIsCreditMemo": "credit_memo",
 }
 
 _SUPPLIER_INVOICE_ITEM = {
@@ -1112,6 +1113,13 @@ def _post_supplier_invoice(ctx, et, payload):
     `post_supplier_invoice`'s own rule, not a second one here.
     """
     invoice = _posting_fields(et, payload, _SUPPLIER_INVOICE)
+    # SAP's flag: "X" a credit memo (#242), blank an invoice.
+    flag = str(invoice.get("credit_memo") or "").strip().upper()
+    if flag not in ("", "X"):
+        raise SapError("SupplierInvoiceIsCreditMemo is %s; it is X for a credit "
+                       "memo or blank for an invoice" % invoice["credit_memo"],
+                       400, target="SupplierInvoiceIsCreditMemo")
+    invoice["credit_memo"] = flag == "X"
     children = _children(et, payload, "to_SuplrInvcItemPurOrdRef")
     items = [_posting_fields(ENTITY_TYPES["A_SuplrInvcItemPurOrdRef"], child,
                              _SUPPLIER_INVOICE_ITEM) for child in children]

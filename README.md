@@ -477,6 +477,7 @@ in [Inbound Processing of IDocs Received](https://help.sap.com/saphelp_sfin100/h
 
 | What | Where |
 | --- | --- |
+| Invoice or credit memo | `E1EDK01` `BSART`: `INVO`, or `CRME` for a credit memo |
 | Total, tax included | `E1EDS01` `SUMID` `011`, or `010` when there is no `011` |
 | Tax | `E1EDK04` `MWSBT`, one segment for each rate |
 | Document date | `E1EDK03` `IDDAT` `012` |
@@ -519,6 +520,22 @@ whole number from 0 to 999, and a percentage is from 0 to 100, as the IDoc
 reader requires. So is a `NetPaymentDays` posted through OData
 ([#251](https://github.com/rseufert/mock-sap/issues/251)): `-5` was taken, and
 the payable fell due before its baseline date.
+
+**A supplier's credit memo** ([#242](https://github.com/rseufert/mock-sap/issues/242))
+is an `INVOIC` with `BSART` `CRME` and a positive total, as SAP writes one, or a
+`POST` of `A_SupplierInvoice` with `SupplierInvoiceIsCreditMemo` `X`. It is the
+invoice's document the other way round. The supplier's line is a debit
+(`DebitCreditCode` `S`), money they owe us, and the expense and the input tax are
+credited. The invoice entity says `SupplierInvoiceIsCreditMemo` `X`. It names no
+invoice it corrects, and SAP makes such a credit memo due on its baseline date
+whatever its terms (KBA [2873609](https://userapps.support.sap.com/sap/support/knowledge/en/2873609),
+[3683110](https://userapps.support.sap.com/sap/support/knowledge/en/3683110)), so
+its open item is due then and offers no discount. A negative total is still `51`,
+and so is any `BSART` other than `INVO` and `CRME`, which used to post as an
+invoice. A bank statement line that names only a credit memo is not paid against
+it: a payment does not pay money owed to us, and the line is reported with that
+reason. Paying the difference between an invoice and a credit memo in one
+payment is not done yet.
 
 The mock does not follow that page everywhere. SAP reads the vendor's
 own terms when `E1EDK18` is there and empty, and the mock has none to read. The
