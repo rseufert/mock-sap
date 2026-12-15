@@ -151,6 +151,14 @@ class EntityType:
     # payment run wants them. Such a type stores nothing of its own - it reads
     # and writes the owner's table - so the two can never disagree.
     view_of: str = ""
+    # A posted document is not changed or deleted through OData: its amount,
+    # parties and dates are what its accounting document and open item were
+    # posted from, and a write here would leave those saying something else
+    # (#227). A type that takes some writes after posting - a supplier
+    # invoice's payment block and payment run - keeps `updatable` and marks
+    # its posted properties `updatable=False` instead.
+    updatable: bool = True
+    deletable: bool = True
 
     @property
     def table(self) -> str:
@@ -769,6 +777,7 @@ _register(
 _register(
     EntityType(
         "A_BillingDocument",
+        updatable=False, deletable=False,
         label="Billing Document",
         props=[
             S("BillingDocument", key=True, nullable=False, max_length=10,
@@ -799,6 +808,7 @@ _register(
 _register(
     EntityType(
         "A_BillingDocumentItem",
+        updatable=False, deletable=False,
         label="Billing Document Item",
         props=[
             S("BillingDocument", key=True, nullable=False, max_length=10),
@@ -819,6 +829,7 @@ _register(
 _register(
     EntityType(
         "A_JournalEntry",
+        updatable=False, deletable=False,
         label="Journal Entry",
         props=[
             S("AccountingDocument", key=True, nullable=False, max_length=10,
@@ -847,6 +858,7 @@ _register(
 _register(
     EntityType(
         "A_JournalEntryItem",
+        updatable=False, deletable=False,
         label="Journal Entry Item",
         props=[
             S("AccountingDocument", key=True, nullable=False, max_length=10),
@@ -958,25 +970,30 @@ _register(
 _register(
     EntityType(
         "A_SupplierInvoice",
+        deletable=False,
         label="Supplier Invoice",
+        # Posted: what a client may still change is whether and how it is
+        # paid - the payment block, the payment run's key, the payment method
+        # and the bank account. The rest made the accounting document and
+        # its open item, and is read-only (#227).
         props=[
             S("SupplierInvoice", key=True, nullable=False, max_length=10,
               label="Supplier Invoice", creatable=False),
             S("FiscalYear", key=True, nullable=False, max_length=4,
               label="Fiscal Year", creatable=False),
-            S("CompanyCode", max_length=4, label="Company Code"),
-            S("InvoicingParty", max_length=10, label="Invoicing Party"),
+            S("CompanyCode", max_length=4, label="Company Code", updatable=False),
+            S("InvoicingParty", max_length=10, label="Invoicing Party", updatable=False),
             # the supplier's own number for this invoice: what a payment
             # quotes back so the supplier can recognise it
             S("SupplierInvoiceIDByInvcgParty", max_length=16,
-              label="Reference Document Number"),
-            DT("DocumentDate", label="Document Date"),
-            DT("PostingDate", label="Posting Date"),
-            DEC("InvoiceGrossAmount", precision=16, scale=2, label="Gross Amount"),
-            S("DocumentCurrency", max_length=5, label="Currency"),
-            S("PaymentTerms", max_length=4, label="Payment Terms"),
-            DT("DueCalculationBaseDate", label="Baseline Date"),
-            Prop("NetPaymentDays", "Edm.Int32", label="Net Payment Days"),
+              label="Reference Document Number", updatable=False),
+            DT("DocumentDate", label="Document Date", updatable=False),
+            DT("PostingDate", label="Posting Date", updatable=False),
+            DEC("InvoiceGrossAmount", precision=16, scale=2, label="Gross Amount", updatable=False),
+            S("DocumentCurrency", max_length=5, label="Currency", updatable=False),
+            S("PaymentTerms", max_length=4, label="Payment Terms", updatable=False),
+            DT("DueCalculationBaseDate", label="Baseline Date", updatable=False),
+            Prop("NetPaymentDays", "Edm.Int32", label="Net Payment Days", updatable=False),
             S("PaymentBlockingReason", max_length=1, label="Payment Block"),
             # F110's own key for a payment run: the identification feature and
             # the run date. Together they say *which* run has this invoice in
@@ -987,14 +1004,14 @@ _register(
             # which of the supplier's accounts to pay into: the
             # BankIdentification of A_BusinessPartnerBank
             S("BPBankAccountInternalID", max_length=4, label="Bank Details ID"),
-            S("SupplierInvoiceStatus", max_length=1, label="Status"),
-            S("AccountingDocumentType", max_length=2, label="Document Type"),
-            S("SupplierInvoiceIsCreditMemo", max_length=1, label="Credit Memo"),
-            S("ReverseDocument", max_length=10, label="Reversal Document"),
-            S("ReverseDocumentFiscalYear", max_length=4, label="Reversal Year"),
+            S("SupplierInvoiceStatus", max_length=1, label="Status", updatable=False),
+            S("AccountingDocumentType", max_length=2, label="Document Type", updatable=False),
+            S("SupplierInvoiceIsCreditMemo", max_length=1, label="Credit Memo", updatable=False),
+            S("ReverseDocument", max_length=10, label="Reversal Document", updatable=False),
+            S("ReverseDocumentFiscalYear", max_length=4, label="Reversal Year", updatable=False),
             # the accounting document this invoice posted, which is where its
             # open item lives
-            S("AccountingDocument", max_length=10, label="Accounting Document"),
+            S("AccountingDocument", max_length=10, label="Accounting Document", updatable=False),
             S("CreatedByUser", max_length=12, label="Created By",
               creatable=False, updatable=False),
             DT("CreationDate", label="Created On", creatable=False, updatable=False),
@@ -1010,6 +1027,7 @@ _register(
 _register(
     EntityType(
         "A_SuplrInvcItemPurOrdRef",
+        updatable=False, deletable=False,
         label="Supplier Invoice Item by Purchase Order",
         props=[
             S("SupplierInvoice", key=True, nullable=False, max_length=10),
@@ -1757,6 +1775,22 @@ def service_for_path(path: str):
         if path.startswith(svc.path + "/"):
             return svc, path[len(svc.path) + 1:]
     return None, None
+
+
+def capabilities(svc: Service, et: EntityType) -> Tuple[bool, bool, bool]:
+    """Whether a set of `et` in `svc` takes a create, an update and a delete.
+
+    One answer for `$metadata` to publish and for the service to enforce, so
+    the two cannot drift (#227). A V2 set says it as `sap:creatable`,
+    `sap:updatable` and `sap:deletable`; a V4 set as its Capabilities
+    restrictions, which also carry what a type's UI declares.
+    """
+    if svc.read_only:
+        return False, False, False
+    ui = et.ui if svc.version >= 4 else None
+    return (ui.insertable if ui else True,
+            et.updatable and (ui.updatable if ui else True),
+            et.deletable and (ui.deletable if ui else True))
 
 
 def set_for_type(svc: Service, type_name: str) -> str:

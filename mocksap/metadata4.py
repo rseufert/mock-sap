@@ -10,7 +10,8 @@ from xml.sax.saxutils import escape, quoteattr
 
 from . import money
 from .odata4 import edm_type
-from .schema import COMPLEX_TYPES, ENTITY_TYPES, EntityType, Service, set_for_type
+from .schema import (COMPLEX_TYPES, ENTITY_TYPES, EntityType, Service, capabilities,
+                     set_for_type)
 
 EDMX_NS = "http://docs.oasis-open.org/odata/ns/edmx"
 EDM_NS = "http://docs.oasis-open.org/odata/ns/edm"
@@ -136,10 +137,12 @@ def metadata_document(svc: Service) -> str:
 
     for set_name, type_name in svc.sets.items():
         et = ENTITY_TYPES[type_name]
-        if et.ui is None:
-            continue
-        out.append(_ui_annotations(ns, _type_name(svc, et), et))
-        out.append(_capability_annotations(ns, svc.name + "_Container", set_name, et.ui))
+        allowed = capabilities(svc, et)
+        if et.ui is not None:
+            out.append(_ui_annotations(ns, _type_name(svc, et), et))
+        if et.ui is not None or not all(allowed):
+            out.append(_capability_annotations(
+                ns, svc.name + "_Container", set_name, *allowed))
 
     out.append("</Schema></edmx:DataServices></edmx:Edmx>")
     return "".join(out)
@@ -201,7 +204,8 @@ def _ui_annotations(ns: str, type_name: str, et: EntityType) -> str:
     return "".join(out)
 
 
-def _capability_annotations(ns: str, container: str, set_name: str, ui) -> str:
+def _capability_annotations(ns: str, container: str, set_name: str,
+                            insertable: bool, updatable: bool, deletable: bool) -> str:
     def restriction(term: str, prop: str, allowed: bool) -> str:
         return ('<Annotation Term="Capabilities.%s"><Record>'
                 '<PropertyValue Property="%s"%s/></Record></Annotation>'
@@ -209,9 +213,9 @@ def _capability_annotations(ns: str, container: str, set_name: str, ui) -> str:
 
     return ("<Annotations%s>%s%s%s</Annotations>" % (
         _a("Target", "%s.%s/%s" % (ns, container, set_name)),
-        restriction("InsertRestrictions", "Insertable", ui.insertable),
-        restriction("UpdateRestrictions", "Updatable", ui.updatable),
-        restriction("DeleteRestrictions", "Deletable", ui.deletable)))
+        restriction("InsertRestrictions", "Insertable", insertable),
+        restriction("UpdateRestrictions", "Updatable", updatable),
+        restriction("DeleteRestrictions", "Deletable", deletable)))
 
 
 def metadata_json(svc: Service) -> dict:
@@ -268,14 +272,16 @@ def metadata_json(svc: Service) -> dict:
 
     for set_name, type_name in svc.sets.items():
         et = ENTITY_TYPES[type_name]
-        if et.ui is None:
+        insertable, updatable, deletable = capabilities(svc, et)
+        if et.ui is not None:
+            schema[_type_name(svc, et)].update(_ui_annotations_json(et))
+        if et.ui is None and insertable and updatable and deletable:
             continue
-        schema[_type_name(svc, et)].update(_ui_annotations_json(et))
         container_entry = schema[svc.name + "_Container"][set_name]
         container_entry.update({
-            "@Capabilities.InsertRestrictions": {"Insertable": et.ui.insertable},
-            "@Capabilities.UpdateRestrictions": {"Updatable": et.ui.updatable},
-            "@Capabilities.DeleteRestrictions": {"Deletable": et.ui.deletable},
+            "@Capabilities.InsertRestrictions": {"Insertable": insertable},
+            "@Capabilities.UpdateRestrictions": {"Updatable": updatable},
+            "@Capabilities.DeleteRestrictions": {"Deletable": deletable},
         })
 
     return {

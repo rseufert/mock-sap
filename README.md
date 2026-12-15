@@ -840,6 +840,22 @@ payment run, not the bank.
 its own and `/_mock/state` does not count it. The journal entry service does not
 publish the open-item fields, which is also true of the real one.
 
+**A posted document is not taken apart through OData**
+([#227](https://github.com/rseufert/mock-sap/issues/227)). A supplier invoice, a
+billing document and a journal entry each posted an accounting document and an
+open item, so a write to one alone would leave them disagreeing. `DELETE` of any
+of them, or of their items, is `405`, and so is a `PATCH`, `MERGE` or `PUT` of a
+billing document or a journal entry. On a supplier invoice, what a client may
+still write is how it is paid: `PaymentBlockingReason`, `PaymentRunID`,
+`PaymentRunDate`, `PaymentMethod` and `BPBankAccountInternalID`. Its amount,
+parties, dates, terms and accounting document are read-only, and a `PATCH` of
+one is `400`. `$metadata` says all of this: `sap:updatable` and `sap:deletable`
+on a V2 set, and the Capabilities restrictions on a V4 one. The service refuses
+whatever `$metadata` declares not allowed. The V4 product service, for one,
+declares `Product` not deletable, and a `DELETE` of one is `405`. No source
+was found for what the real services allow, so this is the narrowest rule that
+keeps a document and what it posted in step.
+
 **It is read-only, as the real service is.** A `POST`, `PATCH` or `DELETE` is
 refused with 405 and `$metadata` says `sap:creatable="false"`. An item is
 blocked by blocking its supplier invoice, and cleared by a payment and a bank

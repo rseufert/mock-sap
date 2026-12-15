@@ -4,7 +4,7 @@ from __future__ import annotations
 from xml.sax.saxutils import escape, quoteattr
 
 from . import money
-from .schema import COMPLEX_TYPES, ENTITY_TYPES, EntityType, Service
+from .schema import COMPLEX_TYPES, ENTITY_TYPES, EntityType, Service, capabilities
 
 EDMX_NS = "http://schemas.microsoft.com/ado/2007/06/edmx"
 M_NS = "http://schemas.microsoft.com/ado/2007/08/dataservices/metadata"
@@ -137,13 +137,14 @@ def metadata_document(svc: Service) -> str:
     )
     for set_name, type_name in svc.sets.items():
         et = ENTITY_TYPES[type_name]
-        writable = "false" if svc.read_only else "true"
+        creatable, updatable, deletable = (
+            "true" if allowed else "false" for allowed in capabilities(svc, et))
         out.append(
             '<EntitySet%s%s sap:creatable="%s" sap:updatable="%s" '
             'sap:deletable="%s" sap:pageable="true" sap:addressable="true" '
             'sap:content-version="1"/>'
             % (_a("Name", set_name), _a("EntityType", "%s.%s" % (ns, et.edm_name)),
-               writable, writable, writable)
+               creatable, updatable, deletable)
         )
     for et, nav, assoc in assocs:
         from .schema import set_for_type
