@@ -353,12 +353,14 @@ def set_open_item(ctx, payload: dict) -> dict:
     if not values:
         raise SapError(
             "Nothing to set; this route changes %s" % ", ".join(OPEN_ITEM_FIELDS), 400)
-    if "PaymentTerms" in values:
-        # New terms bring their own discount, as posting with them would.
-        # A request that gives any of the four gives all of them, with 0 for
-        # the rest, as a document does (#215).
-        from .documents import cash_discounts
-        for name, value in cash_discounts(values["PaymentTerms"] or "", values).items():
+    from .documents import CASH_DISCOUNTS, cash_discounts   # documents imports this
+    if "PaymentTerms" in values or any(name in values for name in CASH_DISCOUNTS):
+        # New terms bring their own discount, as posting with them would. A
+        # request that gives any of the four gives all of them, with 0 for the
+        # rest, as a document does, held to the same range with or without
+        # new terms beside them (#215).
+        terms = values.get("PaymentTerms") or ""
+        for name, value in cash_discounts(terms, values).items():
             values.setdefault(name, value)
     update(ctx.conn, et, keys, values, user=ctx.user)
     row = get(ctx.conn, et, keys)
