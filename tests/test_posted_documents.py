@@ -23,6 +23,7 @@ from test_supplier_invoice import CUBE, SRV, SupplierInvoiceCase
 JOURNAL = "/sap/opu/odata/sap/API_JOURNALENTRY_SRV"
 BILLING = "/sap/opu/odata/sap/API_BILLING_DOCUMENT_SRV"
 MATERIAL = "/sap/opu/odata/sap/API_MATERIAL_DOCUMENT_SRV"
+PURCHASING = "/sap/opu/odata/sap/API_PURCHASEORDER_PROCESS_SRV"
 PRODUCT_V4 = "/sap/opu/odata4/sap/api_product/srvd_a2x/sap/api_product/0001"
 PRODUCT_V2 = "/sap/opu/odata/sap/API_PRODUCT_SRV"
 SALES = "/sap/opu/odata/sap/API_SALES_ORDER_SRV"
@@ -385,6 +386,34 @@ class ALineIsNotAddedToAPostedGoodsReceipt(GoodsReceiptCase):
                          ["10.000"])
 
 
+class APurchaseOrderIsNotDeleted(GoodsReceiptCase):
+    """#249: SAP never deletes a purchase order; its items are flagged.
+
+    SAP KBA 3773492: "Physical deletion of a Purchase Order is not
+    supported", and the deletion indicator is refused while a goods receipt
+    exists. A DELETE here removed the order a receipt and an invoice match
+    against.
+    """
+
+    def test_neither_it_nor_its_item_is_deleted(self):
+        _, _, body = self.get(PURCHASING + "/A_PurchaseOrderItem?$top=1&$format=json")
+        line = body["d"]["results"][0]
+        number, position = line["PurchaseOrder"], line["PurchaseOrderItem"]
+        self.receive(delivery_note="DN-249", purchase_order=number, position=position)
+        order = PURCHASING + "/A_PurchaseOrder('%s')" % number
+        item = (PURCHASING + "/A_PurchaseOrderItem(PurchaseOrder='%s',"
+                "PurchaseOrderItem='%s')" % (number, position))
+        headers = dict(self.csrf_token(), **{"If-Match": "*"})
+        for path in (item, order):
+            with self.subTest(path=path):
+                status, _, answer = self.request("DELETE", path, headers=headers)
+                self.assertEqual(status, 405, answer)
+                self.assertEqual(self.get(path + "?$format=json")[0], 200)
+        v4 = "/sap/opu/odata4/sap/api_purchaseorder/srvd_a2x/sap/api_purchaseorder/0001"
+        self.assertEqual(self.request("DELETE", v4 + "/PurchaseOrder('%s')" % number,
+                                      headers=headers)[0], 405)
+
+
 class MetadataSaysWhatIsEnforced(MockServerCase):
     def v2_set(self, service, name):
         _, _, raw = self.get(service + "/$metadata", raw=True)
@@ -403,6 +432,8 @@ class MetadataSaysWhatIsEnforced(MockServerCase):
                 (BILLING, "A_BillingDocumentItem", "false", "false", "false"),
                 (MATERIAL, "A_MaterialDocumentHeader", "true", "true", "true"),
                 (MATERIAL, "A_MaterialDocumentItem", "false", "true", "true"),
+                (PURCHASING, "A_PurchaseOrder", "true", "true", "false"),
+                (PURCHASING, "A_PurchaseOrderItem", "true", "true", "false"),
                 (PRODUCT_V2, "A_Product", "true", "true", "true")):
             with self.subTest(set=name):
                 entity_set = self.v2_set(service, name)

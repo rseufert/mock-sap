@@ -1174,6 +1174,14 @@ def _create(ctx, svc, et, set_name, opts, body, parent_keys=None) -> Response:
     # Before anything is written, and including the children of a deep
     # insert: a payload refused halfway is a payload that half happened.
     check_writable(et, payload, creating=True)
+    if et.required:
+        # A property that does not exist is the first thing wrong with a
+        # payload, and the insert says so by name; ask it first.
+        store.split_payload(et, payload)
+    missing = [name for name in et.required if payload.get(name) in (None, "")]
+    if missing:
+        raise SapError("%s needs %s to be created" % (et.name, ", ".join(missing)),
+                       400, target=missing[0])
     if et.name == "A_SupplierInvoice" and not parent_keys:
         keys = _post_supplier_invoice(ctx, et, payload)
     elif et.name == "A_MaterialDocumentHeader" and not parent_keys:
