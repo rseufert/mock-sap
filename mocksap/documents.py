@@ -499,7 +499,27 @@ def cash_discounts(terms: str, stated: Dict[str, Any]) -> Dict[str, Decimal]:
     offers at most one discount.
     """
     if any(stated.get(name) not in (None, "") for name in CASH_DISCOUNTS):
-        return {name: money.of(stated.get(name) or 0) for name in CASH_DISCOUNTS}
+        out = {}
+        for name in CASH_DISCOUNTS:
+            try:
+                out[name] = money.of(stated.get(name) or 0)
+            except ValueError:
+                out[name] = Decimal("NaN")
+        for name, value in out.items():
+            # As the IDoc reader holds E1EDK18 to: what ZBD1T and ZBD1P can
+            # mean. A negative rate would be an offer to `_offer`.
+            if not value.is_finite():
+                ok, what = False, "a number"
+            elif name.endswith("Days"):
+                ok = value == value.to_integral_value() and 0 <= value <= 999
+                what = "a whole number of days from 0 to 999"
+            else:
+                ok = 0 <= value <= 100
+                what = "a percentage from 0 to 100"
+            if not ok:
+                raise SapError("%s is %s, which is not %s" % (name, stated.get(name), what),
+                               400, target=name)
+        return out
     table = terms_of(terms)
     return {"CashDiscount1Days": Decimal(table.discount_days),
             "CashDiscount1Percent": table.discount_percent,

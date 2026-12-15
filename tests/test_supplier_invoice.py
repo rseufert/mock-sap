@@ -720,6 +720,17 @@ class TestPostingOneThroughOData(SupplierInvoiceCase):
                                                  "CashDiscount2Days", "CashDiscount2Percent")],
             [10, 3, 20, Decimal("1.5")])
 
+    def test_a_discount_no_terms_could_state_is_refused(self):
+        for field, value in (("CashDiscount1Percent", "-5"), ("CashDiscount1Percent", "150"),
+                             ("CashDiscount2Days", "-3"), ("CashDiscount1Days", "1000"),
+                             ("CashDiscount2Percent", "NaN")):
+            with self.subTest(field=field, value=value):
+                before = len(self.invoices())
+                status, _, answer = self.post(**{field: value})
+                self.assertEqual(status, 400, answer)
+                self.assertIn(field, answer["error"]["message"]["value"])
+                self.assertEqual(len(self.invoices()), before)
+
     def test_it_posts_an_accounting_document_and_an_open_payable(self):
         status, _, created = self.post()
         self.assertEqual(status, 201)

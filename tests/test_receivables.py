@@ -747,6 +747,22 @@ class TestPayingNetOfADiscount(ReceivableCase):
                          [SMALL[1]])
         self.assertEqual(applied["FINDINGS"], [])
 
+    def test_the_control_plane_takes_the_four_as_a_document_does(self):
+        """Any of them given means all four, 0 for the rest; and in range."""
+        item = self.receivable(SMALL[1])
+        keys = {"AccountingDocument": SMALL[1], "CompanyCode": item["CompanyCode"],
+                "FiscalYear": item["FiscalYear"],
+                "AccountingDocumentItem": item["AccountingDocumentItem"]}
+        status, _, body = self.request("PATCH", "/_mock/open-items", body=dict(
+            keys, PaymentTerms="0002", CashDiscount1Days=5))
+        self.assertEqual(status, 200, body)
+        self.assertEqual([Decimal(str(body[name])) for name in (
+            "CashDiscount1Days", "CashDiscount1Percent", "CashDiscount2Days",
+            "CashDiscount2Percent")], [5, 0, 0, 0])
+        status, _, body = self.request("PATCH", "/_mock/open-items", body=dict(
+            keys, PaymentTerms="0002", CashDiscount1Percent=150))
+        self.assertEqual(status, 400, body)
+
     def test_terms_with_no_discount_offer_none(self):
         before = self.open_receivables()
         self.on_terms(SMALL[1], terms="0002")

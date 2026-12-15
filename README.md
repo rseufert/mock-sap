@@ -512,8 +512,11 @@ Without one, the key's terms answer, and `0002` gives 10 days and 2 percent. A
 `POST` of `A_SupplierInvoice` takes the four fields too, and every open item
 carries them: from its document, or from its terms key. When this mock judges a
 customer's payment net of a discount, it reads the item's first discount.
-`/_mock/open-items` sets the four fields, and a change of `PaymentTerms` there
-brings the new key's discount unless the request gives one.
+`/_mock/open-items` sets the four fields, by the same rule: a request that gives
+any of them gives all four, with 0 for the ones it leaves out. A change of
+`PaymentTerms` that gives none of them brings the new key's discount. Days are a
+whole number from 0 to 999, and a percentage is from 0 to 100, as the IDoc
+reader requires.
 
 The mock does not follow that page everywhere. SAP reads the vendor's
 own terms when `E1EDK18` is there and empty, and the mock has none to read. The
