@@ -731,6 +731,24 @@ class TestPostingOneThroughOData(SupplierInvoiceCase):
                 self.assertIn(field, answer["error"]["message"]["value"])
                 self.assertEqual(len(self.invoices()), before)
 
+    def test_net_payment_days_no_terms_could_state_are_refused(self):
+        """#251: -5 posted a payable due five days before its baseline date."""
+        for value in (-5, -1, 1000):
+            with self.subTest(value=value):
+                before = len(self.invoices())
+                status, _, answer = self.post(NetPaymentDays=value)
+                self.assertEqual(status, 400, answer)
+                self.assertIn("NetPaymentDays is %s" % value,
+                              answer["error"]["message"]["value"])
+                self.assertEqual(len(self.invoices()), before)
+        for value in (0, 999):
+            with self.subTest(value=value):
+                status, _, created = self.post(
+                    SupplierInvoiceIDByInvcgParty="ODATA-NPD-%d" % value,
+                    NetPaymentDays=value)
+                self.assertEqual(status, 201, created)
+                self.assertEqual(created["d"]["NetPaymentDays"], value)
+
     def test_a_whole_number_is_not_made_of_a_fraction_a_boolean_or_too_many_digits(self):
         """#260: 1.5 posted as 1 and true as 1. #230: 99999999999 was a 500."""
         for n, value in enumerate((1.5, True, False, 99999999999, 2 ** 31, -2 ** 31 - 1)):
@@ -742,6 +760,12 @@ class TestPostingOneThroughOData(SupplierInvoiceCase):
                 self.assertIn("Invalid value '%s' for property 'NetPaymentDays'" % value,
                               answer["error"]["message"]["value"])
                 self.assertEqual(len(self.invoices()), before)
+        # In Int32's range but not in #251's: the due-date arithmetic it
+        # used to reach was a 500.
+        status, _, answer = self.post(SupplierInvoiceIDByInvcgParty="ODATA-INT-MAX",
+                                      NetPaymentDays=2 ** 31 - 1)
+        self.assertEqual(status, 400, answer)
+        self.assertIn("NetPaymentDays is 2147483647", answer["error"]["message"]["value"])
         status, _, created = self.post(SupplierInvoiceIDByInvcgParty="ODATA-INT-W",
                                        NetPaymentDays=30.0)
         self.assertEqual(status, 201, created)

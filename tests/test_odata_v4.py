@@ -236,6 +236,24 @@ class TestAnEntitySentBackAsItWasRead(V4Case):
         self.assertEqual(status, 400, answer)
         self.assertEqual(self.get(path)[2]["TotalNetAmount"], read["TotalNetAmount"])
 
+    def test_a_stale_stamp_is_named_as_a_v4_read_gives_it(self):
+        """#255: the stored side was the database's own spelling."""
+        order = self.an_order()["SalesOrder"]
+        path = V4 + "/SalesOrder('%s')" % order
+        headers = dict(self.csrf_token(), **{"If-Match": "*"})
+        _, _, read = self.get(path)
+        status, _, answer = self.request("PATCH", path, headers=headers, body={
+            "PurchaseOrderByCustomer": "ONE"})
+        self.assertEqual(status, 204, answer)
+        _, _, now = self.get(path)
+        self.assertNotEqual(now["LastChangeDate"], read["LastChangeDate"])
+        status, _, answer = self.request("PATCH", path, headers=headers, body={
+            "LastChangeDate": read["LastChangeDate"], "PurchaseOrderByCustomer": "TWO"})
+        self.assertEqual(status, 412, answer)
+        self.assertIn("LastChangeDate is %s here and %s in the request"
+                      % (now["LastChangeDate"], read["LastChangeDate"]),
+                      answer["error"]["message"])
+
     def test_only_echoed_control_information_is_passed_over(self):
         """An @odata.bind or a misspelt annotation was taken silently: a 204
         for a write that did not do what was asked."""

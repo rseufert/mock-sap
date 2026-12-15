@@ -208,6 +208,22 @@ def to_db_value(prop: Prop, value: Any) -> Any:
 # --------------------------------------------------------------------------
 
 
+def _as_sent(prop: Prop, stored: Any, sent: Any) -> Any:
+    """The stored value as a read gives it, in the form the client sent its own.
+
+    A stale change stamp is reported beside the value the request carried, and
+    the stored row's spelling (`2026-12-15T06:41:27.206000`) set beside
+    `/Date(1797316887203)/` could not be compared by eye (#255). A date sent as
+    `/Date(...)/` is answered as V2 serves one, any other as V4 serves one.
+    """
+    if prop.type == "Edm.DateTime":
+        if isinstance(sent, str) and _DATE_RE.match(sent):
+            return to_json_value(prop, stored)
+        from .odata4 import to_json_value as v4_value
+        return v4_value(prop, stored)
+    return to_json_value(prop, stored)
+
+
 def check_writable(et: EntityType, payload: Any, creating: bool,
                    existing: Optional[Any] = None) -> None:
     """Refuse a payload that writes a property `$metadata` declares read-only.
@@ -282,7 +298,7 @@ def check_writable(et: EntityType, payload: Any, creating: bool,
             raise SapError(
                 "%s is %s here and %s in the request: the entity was changed "
                 "after it was read. Read it again and repeat the change."
-                % (name, existing[name], value), 412,
+                % (name, _as_sent(prop, existing[name], value), value), 412,
                 code="/IWBEP/CX_MGW_BUSI_EXCEPTION", target=name)
         _refuse_read_only(prop, creating, name)
 

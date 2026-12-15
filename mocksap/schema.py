@@ -157,6 +157,13 @@ class EntityType:
     # (#227). A type that takes some writes after posting - a supplier
     # invoice's payment block and payment run - keeps `updatable` and marks
     # its posted properties `updatable=False` instead.
+    #
+    # Nor is a line added to one (#248): a journal entry item or an invoice
+    # item created on its own lands in a document that was posted without it,
+    # which then no longer balances or adds up. A posted document's lines come
+    # with it, in the deep insert that posts it; `creatable=False` refuses the
+    # set and a POST through a navigation to it, not that deep insert.
+    creatable: bool = True
     updatable: bool = True
     deletable: bool = True
 
@@ -777,7 +784,7 @@ _register(
 _register(
     EntityType(
         "A_BillingDocument",
-        updatable=False, deletable=False,
+        creatable=False, updatable=False, deletable=False,
         label="Billing Document",
         props=[
             S("BillingDocument", key=True, nullable=False, max_length=10,
@@ -808,7 +815,7 @@ _register(
 _register(
     EntityType(
         "A_BillingDocumentItem",
-        updatable=False, deletable=False,
+        creatable=False, updatable=False, deletable=False,
         label="Billing Document Item",
         props=[
             S("BillingDocument", key=True, nullable=False, max_length=10),
@@ -829,7 +836,7 @@ _register(
 _register(
     EntityType(
         "A_JournalEntry",
-        updatable=False, deletable=False,
+        creatable=False, updatable=False, deletable=False,
         label="Journal Entry",
         props=[
             S("AccountingDocument", key=True, nullable=False, max_length=10,
@@ -858,7 +865,7 @@ _register(
 _register(
     EntityType(
         "A_JournalEntryItem",
-        updatable=False, deletable=False,
+        creatable=False, updatable=False, deletable=False,
         label="Journal Entry Item",
         props=[
             S("AccountingDocument", key=True, nullable=False, max_length=10),
@@ -938,6 +945,7 @@ _register(
 _register(
     EntityType(
         "A_MaterialDocumentItem",
+        creatable=False,
         label="Material Document Item",
         props=[
             S("MaterialDocument", key=True, nullable=False, max_length=10,
@@ -1037,7 +1045,7 @@ _register(
 _register(
     EntityType(
         "A_SuplrInvcItemPurOrdRef",
-        updatable=False, deletable=False,
+        creatable=False, updatable=False, deletable=False,
         label="Supplier Invoice Item by Purchase Order",
         props=[
             S("SupplierInvoice", key=True, nullable=False, max_length=10),
@@ -1805,7 +1813,7 @@ def capabilities(svc: Service, et: EntityType) -> Tuple[bool, bool, bool]:
     if svc.read_only:
         return False, False, False
     ui = et.ui if svc.version >= 4 else None
-    return (ui.insertable if ui else True,
+    return (et.creatable and (ui.insertable if ui else True),
             et.updatable and (ui.updatable if ui else True),
             et.deletable and (ui.deletable if ui else True))
 

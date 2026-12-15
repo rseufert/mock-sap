@@ -516,7 +516,9 @@ customer's payment net of a discount, it reads the item's first discount.
 any of them gives all four, with 0 for the ones it leaves out. A change of
 `PaymentTerms` that gives none of them brings the new key's discount. Days are a
 whole number from 0 to 999, and a percentage is from 0 to 100, as the IDoc
-reader requires.
+reader requires. So is a `NetPaymentDays` posted through OData
+([#251](https://github.com/rseufert/mock-sap/issues/251)): `-5` was taken, and
+the payable fell due before its baseline date.
 
 The mock does not follow that page everywhere. SAP reads the vendor's
 own terms when `E1EDK18` is there and empty, and the mock has none to read. The
@@ -870,6 +872,20 @@ whatever `$metadata` declares not allowed. The V4 product service, for one,
 declares `Product` not deletable, and a `DELETE` of one is `405`. No source
 was found for what the real services allow, so this is the narrowest rule that
 keeps a document and what it posted in step.
+
+Nor is a line added to a posted document
+([#248](https://github.com/rseufert/mock-sap/issues/248)). A journal entry item
+created on its own put a line in an accounting document that had balanced
+without it; an invoice item, or a goods receipt item, changed what a document
+was posted for. A document's lines come with it, in the deep insert that posts
+it. A `POST` of a journal entry or its item, a billing document or its item, a
+supplier invoice item, or a material document item is `405`, whether to the set
+or through its document's navigation, and each of those sets says
+`sap:creatable="false"`. In this mock a journal entry is posted by
+`BAPI_ACC_DOCUMENT_POST` or by what posts it (an invoice, a payment, a
+statement), and a billing document by generating the `INVOIC` for its order.
+SAP's own journal entry OData API only reads entries posted elsewhere; for the
+billing and material document services, as for #227, no source was found.
 
 **A read-only property sent back unchanged is let through**
 ([#250](https://github.com/rseufert/mock-sap/issues/250)). A client can read an
