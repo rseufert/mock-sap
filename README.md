@@ -277,6 +277,12 @@ curl -X POST "http://127.0.0.1:8000/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_Sale
 The document number comes from a number range, items are numbered `000010`, `000020`, …,
 `TotalNetAmount` is recalculated from the items, administrative fields are filled in,
 and unset fields come back as ABAP initial values (`""`, `0.000`) rather than `null`.
+An order has to name its `SalesOrderType`, its sales area (`SalesOrganization`,
+`DistributionChannel`, `OrganizationDivision`) and its `SoldToParty`; one that
+leaves any of them out or empty is `400`, naming them
+([#245](https://github.com/rseufert/mock-sap/issues/245)). SAP's order entry
+cannot create a document without them, but no source was found listing what
+`API_SALES_ORDER_SRV` itself requires, so this is that rule and no more.
 Run with `--no-csrf` to switch the check off.
 The token can be fetched with `HEAD` as well as `GET`, as SAP's Cloud SDK for
 JavaScript does by default: `HEAD` answers as `GET` does, without the body,
@@ -903,6 +909,16 @@ or through its document's navigation, and each of those sets says
 statement), and a billing document by generating the `INVOIC` for its order.
 SAP's own journal entry OData API only reads entries posted elsewhere; for the
 billing and material document services, as for #227, no source was found.
+
+Nor is a purchase order deleted
+([#249](https://github.com/rseufert/mock-sap/issues/249)). A `DELETE` of an
+`A_PurchaseOrder` or its item, in V2 or V4, is `405`, and `$metadata` says
+`sap:deletable="false"`: it removed the order an invoice and a goods receipt
+match against. SAP does not physically delete one either: "Physical deletion
+of a Purchase Order is not supported," and its items are flagged for
+deletion instead, which SAP refuses while a goods receipt exists ([SAP KBA
+3773492](https://userapps.support.sap.com/sap/support/knowledge/en/3773492)).
+This mock does not model that flag.
 
 **A read-only property sent back unchanged is let through**
 ([#250](https://github.com/rseufert/mock-sap/issues/250)). A client can read an
