@@ -308,6 +308,7 @@ curl -X POST http://127.0.0.1:8000/sap/bc/rfc/BAPI_SALESORDER_CREATEFROMDAT2 \
 
 Errors arrive the way BAPIs report them — `TYPE: "E"` in the `RETURN` table with a
 message number, not an HTTP error, and a call that answers one has written nothing.
+An amount or quantity that is not a number, such as `1,000.00`, is one of them.
 Unknown material, unknown customer, missing sold-to party and test runs (`TESTRUN: "X"`) are all modelled.
 
 Available: `BAPI_SALESORDER_CREATEFROMDAT2`, `BAPI_SALESORDER_CHANGE`,
@@ -419,7 +420,9 @@ rather than something you have to build.
 `VGPOS` the order does not have, posts nothing and changes nothing, so filing it as
 *Application document posted* told a client the opposite of what happened
 ([#96](https://github.com/rseufert/mock-sap/issues/96)). The status text names the
-order or the position. The per-order detail survives the refusal — `APPLIED` still
+order or the position. A position the order lacks, beside ones it has, has an entry
+of its own in `APPLIED`, and a quantity that is negative or not a number is `51` too.
+The per-order detail survives the refusal — `APPLIED` still
 says which order it was about, because 51 is the status and not a reason to forget
 what was attempted. One order moving is enough for `53`; the others keep their own
 answer, since `51` is for an IDoc that posted *nothing*.

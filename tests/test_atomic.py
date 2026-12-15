@@ -342,5 +342,76 @@ class TestABapiThatIsRefusedPartway(PostingCase):
                 "ORDER_HEADER_INX": {"UPDATEFLAG": "U", "REQ_DATE_H": "X"}}
 
 
+class TestANumberThatCannotBeRead(PostingCase):
+    """Refused by name, where it used to be posted as zero (#226)."""
+
+    def refused(self, name, params):
+        answer = self.rfc(name, params)
+        self.assertEqual([m["TYPE"] for m in answer["RETURN"]], ["E"], answer)
+        row = answer["RETURN"][0]
+        return row["PARAMETER"], row["ROW"], row["FIELD"]
+
+    def test_the_amount_of_a_journal_entry(self):
+        before = self.count("A_SalesOrder")
+        for first, second, row in (("1,000.00", "-1,000.00", 1), ("100.00", "NaN", 2)):
+            self.assertEqual(self.refused("BAPI_ACC_DOCUMENT_POST", {
+                "DOCUMENTHEADER": {"COMP_CODE": "1710"},
+                "ACCOUNTGL": [{"ITEMNO_ACC": "1", "GL_ACCOUNT": "400000"},
+                              {"ITEMNO_ACC": "2", "GL_ACCOUNT": "113100"}],
+                "CURRENCYAMOUNT": [{"ITEMNO_ACC": "1", "AMT_DOCCUR": first},
+                                   {"ITEMNO_ACC": "2", "AMT_DOCCUR": second}]}),
+                ("CURRENCYAMOUNT", row, "AMT_DOCCUR"))
+        self.assertEqual(self.count("A_SalesOrder"), before)
+
+    def test_the_quantities_of_an_order_a_purchase_order_and_a_delivery(self):
+        order = self.an_order()
+        for given in ("1,5", "-4"):
+            self.assertEqual(self.refused("BAPI_SALESORDER_CREATEFROMDAT2", {
+                "ORDER_HEADER_IN": {"DOC_TYPE": "OR"},
+                "ORDER_PARTNERS": [{"PARTN_ROLE": "AG", "PARTN_NUMB": "1000001"}],
+                "ORDER_ITEMS_IN": [{"MATERIAL": "TG11", "REQ_QTY": given}]}),
+                ("ORDER_ITEMS_IN", 1, "REQ_QTY"))
+            self.assertEqual(self.refused("BAPI_PO_CREATE1", {
+                "POHEADER": {"VENDOR": "1000009"},
+                "POITEM": [{"MATERIAL": "TG11", "QUANTITY": given}]}),
+                ("POITEM", 1, "QUANTITY"))
+            self.assertEqual(self.refused("BAPI_OUTB_DELIVERY_CREATE_SLS", {
+                "SALES_ORDER_ITEMS": [{"REF_DOC": order, "REF_ITEM": "10",
+                                       "DLV_QTY": given}]}),
+                ("SALES_ORDER_ITEMS", 1, "DLV_QTY"))
+        self.assertEqual(self.delivered(order), [])
+
+    def test_the_quantity_of_a_delvry(self):
+        order = self.an_order()
+        for given in ("1,5", "-4", "NaN"):
+            receipt = self.delvry((order, "000010", given))
+            self.assertEqual(receipt["STATUS"], "51")
+            self.assertIn("LFIMG of position 000010 is %s" % given, receipt["STATUS_TEXT"])
+        self.assertEqual(self.delivered(order), [])
+
+
+class TestEveryLineOfADelvryCounts(PostingCase):
+    """Dropped lines, each answered as a success (#226)."""
+
+    def test_a_position_named_twice_is_delivered_both(self):
+        order = self.an_order()
+        self.delvry((order, "000010", "2"), (order.lstrip("0"), "10", "3"))
+        self.assertEqual(self.delivered(order), [("000010", "5.000")])
+
+    def test_a_position_the_order_does_not_have_is_named_beside_the_rest(self):
+        order = self.an_order()
+        receipt = self.delvry((order, "10", "2"), (order, "000990", "1"),
+                              (order, "000980", "1"))
+        self.assertEqual(receipt["STATUS"], "53")
+        self.assertEqual(self.delivered(order), [("000010", "2.000")])
+        self.assertEqual([(a["STATUS"], a.get("ITEM")) for a in receipt["APPLIED"]],
+                         [("B", None), ("", "000990"), ("", "000980")])
+        self.assertIn("Item 000990 does not exist", receipt["APPLIED"][1]["MESSAGE"])
+        # and the same when it is read back
+        _, _, kept = self.get("/sap/bc/idoc/" + receipt["DOCNUM"],
+                              headers={"Accept": "application/json"})
+        self.assertEqual(kept["APPLIED"], receipt["APPLIED"])
+
+
 if __name__ == "__main__":
     unittest.main()
