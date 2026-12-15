@@ -204,7 +204,9 @@ def _deliver(ctx, delivered: Dict[str, Dict[str, Any]], announced: str) -> List[
                 item = items[position]
                 # A line with no quantity, or 0, takes what is open, as
                 # BAPI_OUTB_DELIVERY_CREATE_SLS reads the same line; it was a
-                # delivery item of 0.000 posted as 53 (#240).
+                # delivery item of 0.000 posted as 53 (#240). Inferred from
+                # the BAPI: no source was found for what SAP's inbound DELVRY
+                # function module does with such a line.
                 quantity = quantity or documents.open_quantity(item, already)
                 if not quantity:
                     raise NotPosted(

@@ -1085,7 +1085,8 @@ def _children(et, payload, nav_name):
     posting routes read the navigation themselves, so `[5]`, `{"results": 7}`
     or `"abc"` got past it to a 500 (#230).
     """
-    if nav_name not in payload:
+    if payload.get(nav_name) is None:
+        # Left out or null: no items, as these routes always read it.
         return []
     _, deep = store.split_payload(et, {nav_name: payload[nav_name]})
     return deep.get(nav_name, [])

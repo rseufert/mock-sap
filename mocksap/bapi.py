@@ -1068,16 +1068,18 @@ def _options_where(et, lines) -> tuple:
     # compare with was SQL that did not parse, and a 500 (#230). SQLite parses
     # before it looks a column up, so a database with no tables tells a
     # condition that does not parse from one that does.
+    # One connection a call: it costs microseconds, and one shared between
+    # the server's threads would need a lock of its own.
+    grammar = sqlite3.connect(":memory:")
     try:
-        _GRAMMAR.execute("EXPLAIN SELECT 1 WHERE " + where, binds)
+        grammar.execute("EXPLAIN SELECT 1 WHERE " + where, binds)
     except sqlite3.OperationalError as exc:
         if "syntax error" in str(exc) or "incomplete input" in str(exc):
             raise SapError("OPTIONS '%s' is not a condition" % text, 400,
                            code="OPTION_NOT_VALID")
+    finally:
+        grammar.close()
     return where, binds
-
-
-_GRAMMAR = sqlite3.connect(":memory:", check_same_thread=False)
 
 
 @function("RFC_READ_TABLE", "RfcReadTable", bapiret=False)

@@ -71,6 +71,13 @@ class BodiesOfTheWrongShape(WrongInputCase):
                                   "SupplierInvoiceIDByInvcgParty%20eq%20'W230'")[2]
                          ["d"]["results"], [])
 
+    def test_null_items_are_no_items_as_before(self):
+        status, _, answer = self.send("POST", SI + "/A_SupplierInvoice", json.dumps({
+            "CompanyCode": "1710", "InvoicingParty": "1000009",
+            "SupplierInvoiceIDByInvcgParty": "W230-NULL", "InvoiceGrossAmount": "10.00",
+            "DocumentCurrency": "EUR", "to_SuplrInvcItemPurOrdRef": None}))
+        self.assertEqual(status, 201, answer)
+
     def test_a_multipart_boundary_is_ascii(self):
         self.refused("POST", SRV + "/$batch", "--bé\r\n--bé--\r\n",
                      "not ASCII", content_type="multipart/mixed; boundary=bé")
