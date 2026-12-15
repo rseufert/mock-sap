@@ -137,7 +137,10 @@ class Faults:
     def match(self, method: str, path: str) -> Optional[dict]:
         with self._lock:
             for rule in list(self.rules):
-                if rule.get("method") and rule["method"].upper() != method:
+                # Matched on the method the client sent. HEAD is GET without
+                # the body, so a GET rule covers it too; a HEAD rule only HEAD.
+                wanted = (rule.get("method") or "").upper()
+                if wanted and wanted != method and not (wanted == "GET" and method == "HEAD"):
                     continue
                 pattern = rule.get("match", "")
                 if pattern and not re.search(pattern, path):
@@ -267,6 +270,8 @@ class Handler(BaseHTTPRequestHandler):
         started = time.time()
         self._issue_token = None
         self._principal = None
+        # As sent: HEAD is routed as GET, but a fault rule is matched on this.
+        self._client_method = method
         self._injected_message = None
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
@@ -288,7 +293,12 @@ class Handler(BaseHTTPRequestHandler):
                                % declared, 400)
             length = int(declared)
             body = self.rfile.read(length) if length else b""
-            response = self._route(method, path, query, headers, body)
+            # HEAD is GET without the body, wherever GET is answered: routed
+            # as GET, and the body dropped when it is sent. Every HEAD was
+            # 405, a CSRF token fetch among them, which SAP's Cloud SDK for
+            # JavaScript makes with HEAD by default (#229).
+            response = self._route("GET" if method == "HEAD" else method,
+                                   path, query, headers, body)
         except SapError as err:
             response = Response.error(err)
         except Exception as exc:  # pragma: no cover - defensive
@@ -494,7 +504,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _inject_faults(self, method, path, headers, opts) -> Optional[Response]:
         scenario = (headers.get("sap-mock-scenario") or opts.get("sap-mock-scenario") or "").lower()
-        rule = self.mock.faults.match(method, path)
+        rule = self.mock.faults.match(getattr(self, "_client_method", method), path)
         if rule and not scenario:
             scenario = (rule.get("scenario") or "").lower()
         if rule and rule.get("message") and not rule.get("status"):

@@ -278,6 +278,9 @@ The document number comes from a number range, items are numbered `000010`, `000
 `TotalNetAmount` is recalculated from the items, administrative fields are filled in,
 and unset fields come back as ABAP initial values (`""`, `0.000`) rather than `null`.
 Run with `--no-csrf` to switch the check off.
+The token can be fetched with `HEAD` as well as `GET`, as SAP's Cloud SDK for
+JavaScript does by default: `HEAD` answers as `GET` does, without the body,
+wherever `GET` is answered.
 
 ## BAPI / RFC
 
@@ -1245,6 +1248,10 @@ curl -X POST http://127.0.0.1:8000/_mock/faults -H 'Content-Type: application/js
   -d '{"match":"A_SalesOrder","method":"POST","status":500,"message":"Backend unreachable","count":1}'
 curl -X DELETE http://127.0.0.1:8000/_mock/faults     # clear all rules
 ```
+
+A rule's `method` is matched against the method the client sent. A `GET` rule
+covers `HEAD` too, since `HEAD` is `GET` without the body, and a `HEAD` asked
+for spends one of its `count`. A `HEAD` rule covers `HEAD` alone.
 
 Or globally, at startup: `--latency-ms 250 --error-rate 0.05`.
 
