@@ -925,12 +925,18 @@ def generate_invoic02(ctx, sales_order: str) -> dict:
     purchase order in E1EDK02 and E1EDP02 ``001``. Our own order is ``002``.
     """
     row, items, partner, address = _sales_order_context(ctx, sales_order)
-    # the invoice is a document, not a number: create it, then render it
-    invoice = documents.create_billing_document(ctx, row, items)
+    # The invoice is a document, not a number: create it, then render it. An
+    # order billed already is rendered from the document it has. Each call
+    # billed it again, with a receivable each time (#228).
+    invoice = documents.billing_document_of(ctx, row)
+    if invoice is None:
+        invoice = documents.create_billing_document(ctx, row, items)
+        today = clock.now().strftime("%Y%m%d")
+    else:
+        today = invoice["date"].replace("-", "") or clock.now().strftime("%Y%m%d")
     docnum = db.next_number(ctx.conn, "IDOC", 16)
     billing = invoice["billing_document"]
     doc_date = str(row["SalesOrderDate"] or "")[:10].replace("-", "")
-    today = clock.now().strftime("%Y%m%d")
     currency = row["TransactionCurrency"]
     cents = money.CURRENCY_SCALE
     net, tax = invoice["net"], invoice["tax"]

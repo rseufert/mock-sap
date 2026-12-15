@@ -532,6 +532,15 @@ back in with a supplier as `LF`, the file posts for the total it states. Up to
 0.23.0 it carried the old codes, the sales order as `001` and the order date as
 `012`.
 
+**An order is billed once** ([#228](https://github.com/rseufert/mock-sap/issues/228)).
+The first `INVOIC` generated for an order creates its billing document and the
+receivable; every later one renders that same document again, dated as it was,
+with a new docnum. A seeded order that is already billed is rendered from its
+seeded document. Up to 0.23.0 each call billed the order again. A billing
+document's tax is the sum of its items' taxes, each rounded half up, so the two
+always agree; the header rounded its own once on the net total, and some
+documents were a cent apart.
+
 Two things about this are the point. **The HTTP status stays `201`**: the IDoc
 *was* received, a docnum *was* issued, and the failure is in the status record
 where a client has to go looking for it. And **a failed posting does nothing** -

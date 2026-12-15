@@ -751,6 +751,23 @@ TAX_RATE = Decimal("0.19")
 
 
 @_whole
+def billing_document_of(ctx, order) -> Optional[Dict[str, Any]]:
+    """The billing document an order already has, as `create_billing_document`
+    answers, or None. The latest, where there are several (#228)."""
+    row = ctx.conn.execute(
+        'SELECT b.* FROM "A_BillingDocument" b WHERE b."BillingDocument" IN '
+        '(SELECT "BillingDocument" FROM "A_BillingDocumentItem" WHERE "SalesDocument" = ?) '
+        'ORDER BY b."BillingDocument" DESC LIMIT 1', (order["SalesOrder"],)).fetchone()
+    if row is None:
+        return None
+    row = dict(row)
+    net, tax = money.of(row["TotalNetAmount"]), money.of(row["TotalTaxAmount"])
+    return {"billing_document": row["BillingDocument"],
+            "accounting_document": row["AccountingDocument"] or "",
+            "date": str(row["BillingDocumentDate"] or "")[:10],
+            "net": net, "tax": tax, "gross": net + tax}
+
+
 def create_billing_document(ctx, order, items=None, tax_rate=TAX_RATE
                             ) -> Dict[str, Any]:
     """Invoice a sales order, and post the journal entry that follows from it."""
@@ -766,7 +783,12 @@ def create_billing_document(ctx, order, items=None, tax_rate=TAX_RATE
     # does: 19% of 2.50 is 0.4750 exactly, and so 0.48.  `round()` would make
     # it 0.47, both by rounding the half to even and by never seeing a half
     # in the first place - 2.50 * 0.19 is a shade under 0.475 in binary.
-    tax = money.at(net * rate, cents)
+    # Each item's tax is rounded, and the document's is their sum, as SAP
+    # adds up the items' conditions. Rounded once on the net total as well,
+    # the two differed by a cent on some documents (#228).
+    item_taxes = [money.at(money.at(item["NetAmount"], cents) * rate, cents)
+                  for item in items]
+    tax = sum(item_taxes, Decimal(0))
 
     store.insert(ctx.conn, ENTITY_TYPES["A_BillingDocument"], {
         "BillingDocument": billing, "BillingDocumentType": "F2",
@@ -777,7 +799,7 @@ def create_billing_document(ctx, order, items=None, tax_rate=TAX_RATE
         "TotalGrossAmount": net + tax, "AccountingPostingStatus": "C",
     }, user=ctx.user)
 
-    for item in items:
+    for item, item_tax in zip(items, item_taxes):
         amount = money.at(item["NetAmount"], cents)
         store.insert(ctx.conn, ENTITY_TYPES["A_BillingDocumentItem"], {
             "BillingDocument": billing, "BillingDocumentItem": item["SalesOrderItem"],
@@ -785,7 +807,7 @@ def create_billing_document(ctx, order, items=None, tax_rate=TAX_RATE
             "BillingDocumentItemText": item["SalesOrderItemText"],
             "BillingQuantity": item["RequestedQuantity"],
             "BillingQuantityUnit": item["RequestedQuantityUnit"],
-            "NetAmount": amount, "TaxAmount": money.at(amount * rate, cents),
+            "NetAmount": amount, "TaxAmount": item_tax,
             "TransactionCurrency": currency,
             "SalesDocument": order["SalesOrder"],
             "SalesDocumentItem": item["SalesOrderItem"],
