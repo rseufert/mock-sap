@@ -67,6 +67,36 @@ class TestWrite(MockServerCase):
         self.assertEqual(status, 400)
         self.assertIn("AddressID", body["error"]["message"]["value"])
 
+    def test_a_sales_order_names_its_type_sales_area_and_sold_to_party(self):
+        """#245: `{}` was created, an order with none of them."""
+        order = {"SalesOrderType": "OR", "SalesOrganization": "1710",
+                 "DistributionChannel": "10", "OrganizationDivision": "00",
+                 "SoldToParty": "1000001"}
+        headers = self.csrf_token()
+        _, _, before = self.get(SRV + "/A_SalesOrder/$count")
+        for name in order:
+            for value in (None, ""):
+                with self.subTest(name=name, value=value):
+                    body = dict(order)
+                    if value is None:
+                        del body[name]
+                    else:
+                        body[name] = value
+                    status, _, answer = self.request(
+                        "POST", SRV + "/A_SalesOrder", body=body, headers=headers)
+                    self.assertEqual(status, 400, answer)
+                    self.assertIn(name, answer["error"]["message"]["value"])
+        status, _, answer = self.request("POST", SRV + "/A_SalesOrder", body={},
+                                         headers=headers)
+        self.assertEqual(status, 400, answer)
+        self.assertIn("SalesOrderType, SalesOrganization, DistributionChannel, "
+                      "OrganizationDivision, SoldToParty",
+                      answer["error"]["message"]["value"])
+        self.assertEqual(self.get(SRV + "/A_SalesOrder/$count")[2], before)
+        status, _, answer = self.request("POST", SRV + "/A_SalesOrder", body=order,
+                                         headers=headers)
+        self.assertEqual(status, 201, answer)
+
     def test_a_read_only_property_cannot_be_written(self):
         """`$metadata` says `sap:creatable="false"`; the mock now means it (#97).
 

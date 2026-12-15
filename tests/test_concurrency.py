@@ -21,6 +21,7 @@ from support import MockServerCase, SRV
 
 CLIENTS, EACH = 8, 10
 ORDER = {"SalesOrderType": "OR", "SalesOrganization": "1710",
+         "DistributionChannel": "10", "OrganizationDivision": "00",
          "SoldToParty": "1000001",
          "to_Item": [{"Material": "TG11", "RequestedQuantity": "2",
                       "NetAmount": "10.00", "RequestedQuantityUnit": "PC"}] * 3}

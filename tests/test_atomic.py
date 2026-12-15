@@ -146,6 +146,7 @@ class TestAChangesetMemberThatRaises(AtomicCase):
                   "POST A_SalesOrder HTTP/1.1\r\n"
                   "Content-Type: application/json\r\n\r\n"
                   '{"SalesOrderType":"OR","SalesOrganization":"1710",'
+                  '"DistributionChannel":"10","OrganizationDivision":"00",'
                   '"SoldToParty":"1000001"}\r\n')
         body = ("--batch_test\r\n"
                 "Content-Type: multipart/mixed; boundary=changeset_1\r\n\r\n"
@@ -184,6 +185,7 @@ class TestAChangesetMemberThatRaises(AtomicCase):
         member = {"method": "POST", "url": "SalesOrder", "atomicityGroup": "g1",
                   "headers": {"content-type": "application/json"},
                   "body": {"SalesOrderType": "OR", "SalesOrganization": "1710",
+                           "DistributionChannel": "10", "OrganizationDivision": "00",
                            "SoldToParty": "1000001"}}
 
         status, _, _ = self.request(

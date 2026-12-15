@@ -166,6 +166,10 @@ class EntityType:
     creatable: bool = True
     updatable: bool = True
     deletable: bool = True
+    # What a create through OData has to name (#245). A sales order with no
+    # order type, sales area or sold-to party was created, which SAP's order
+    # entry cannot do; the deep insert's children are not held to it.
+    required: Tuple[str, ...] = ()
 
     @property
     def table(self) -> str:
@@ -444,6 +448,8 @@ _register(
 _register(
     EntityType(
         "A_SalesOrder",
+        required=("SalesOrderType", "SalesOrganization", "DistributionChannel",
+                  "OrganizationDivision", "SoldToParty"),
         label="Sales Order",
         props=[
             S("SalesOrder", key=True, nullable=False, max_length=10, label="Sales Order", creatable=False, updatable=False),
@@ -671,6 +677,7 @@ _register(
 _register(
     EntityType(
         "A_PurchaseOrder",
+        deletable=False,
         label="Purchase Order",
         props=[
             S("PurchaseOrder", key=True, nullable=False, max_length=10, creatable=False, updatable=False),
@@ -697,6 +704,7 @@ _register(
 _register(
     EntityType(
         "A_PurchaseOrderItem",
+        deletable=False,
         label="Purchase Order Item",
         props=[
             S("PurchaseOrder", key=True, nullable=False, max_length=10),
