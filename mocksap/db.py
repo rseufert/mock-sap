@@ -931,6 +931,9 @@ def seed_documents(conn: sqlite3.Connection, rnd: random.Random, today: _dt.date
                 DueCalculationBaseDate=_iso(billed) if owed else None,
                 NetDueDate=(documents.net_due_date(_iso(billed), "NT30")
                             if owed else None),
+                # NT30 offers no discount, and a G/L line has none (#215).
+                CashDiscount1Days=0, CashDiscount1Percent=0,
+                CashDiscount2Days=0, CashDiscount2Percent=0,
                 ClearingAccountingDocument="", ClearingDate=None,
                 ClearingCreationDate=None, ClearingItem="",
                 ClearingDocFiscalYear="", ClearingIsReversed=False))

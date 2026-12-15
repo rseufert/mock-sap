@@ -994,6 +994,16 @@ _register(
             S("PaymentTerms", max_length=4, label="Payment Terms", updatable=False),
             DT("DueCalculationBaseDate", label="Baseline Date", updatable=False),
             Prop("NetPaymentDays", "Edm.Int32", label="Net Payment Days", updatable=False),
+            # The cash discounts, as the terms state them: RBKP-ZBD1T and
+            # ZBD1P, ZBD2T and ZBD2P. Copied from E1EDK18 001 and 002, or from
+            # the key's own terms when the file stated none (#215). Posted, so
+            # read-only as the terms beside them are (#227).
+            DEC("CashDiscount1Days", precision=3, scale=0, label="Days 1", updatable=False),
+            DEC("CashDiscount1Percent", precision=5, scale=3, label="Cash Discount 1",
+                updatable=False),
+            DEC("CashDiscount2Days", precision=3, scale=0, label="Days 2", updatable=False),
+            DEC("CashDiscount2Percent", precision=5, scale=3, label="Cash Discount 2",
+                updatable=False),
             S("PaymentBlockingReason", max_length=1, label="Payment Block"),
             # F110's own key for a payment run: the identification feature and
             # the run date. Together they say *which* run has this invoice in
@@ -1097,6 +1107,13 @@ _register(
             # does (#182).
             DT("DueCalculationBaseDate", label="Baseline Date"),
             S("PaymentTerms", max_length=4, label="Payment Terms"),
+            # The cash discounts, as the terms state them: RBKP-ZBD1T and
+            # ZBD1P, ZBD2T and ZBD2P. Copied from E1EDK18 001 and 002, or from
+            # the key's own terms when the file stated none (#215).
+            DEC("CashDiscount1Days", precision=3, scale=0, label="Days 1"),
+            DEC("CashDiscount1Percent", precision=5, scale=3, label="Cash Discount 1"),
+            DEC("CashDiscount2Days", precision=3, scale=0, label="Days 2"),
+            DEC("CashDiscount2Percent", precision=5, scale=3, label="Cash Discount 2"),
             S("PaymentBlockingReason", max_length=1, label="Payment Block"),
             # Selected for payment but not yet paid: the state between open and
             # cleared, so the next reader of this list can see it (#90).

@@ -457,6 +457,8 @@ def _open_item(line: Dict[str, Any], posting: str) -> Dict[str, Any]:
         "PaymentRunDate": None,
         "DueCalculationBaseDate": None,
         "NetDueDate": None,
+        "CashDiscount1Days": Decimal(0), "CashDiscount1Percent": Decimal(0),
+        "CashDiscount2Days": Decimal(0), "CashDiscount2Percent": Decimal(0),
         "ClearingAccountingDocument": "",
         "ClearingDate": None,
         "ClearingCreationDate": None,
@@ -480,7 +482,28 @@ def _open_item(line: Dict[str, Any], posting: str) -> Dict[str, Any]:
     state["DueCalculationBaseDate"] = as_date(baseline).isoformat()
     state["NetDueDate"] = net_due_date(baseline, terms,
                                        line.get("NetPaymentDays"))
+    state.update(cash_discounts(terms, line))
     return state
+
+
+CASH_DISCOUNTS = ("CashDiscount1Days", "CashDiscount1Percent",
+                  "CashDiscount2Days", "CashDiscount2Percent")
+
+
+def cash_discounts(terms: str, stated: Dict[str, Any]) -> Dict[str, Decimal]:
+    """The two cash discounts a document carries, as SAP's four fields.
+
+    What the document stated, if it stated any of them, and 0 for the ones it
+    left out: an invoice whose E1EDK18 gives a discount gives its own terms,
+    as a stated `NetPaymentDays` does (#215). Otherwise the key's, which
+    offers at most one discount.
+    """
+    if any(stated.get(name) not in (None, "") for name in CASH_DISCOUNTS):
+        return {name: money.of(stated.get(name) or 0) for name in CASH_DISCOUNTS}
+    table = terms_of(terms)
+    return {"CashDiscount1Days": Decimal(table.discount_days),
+            "CashDiscount1Percent": table.discount_percent,
+            "CashDiscount2Days": Decimal(0), "CashDiscount2Percent": Decimal(0)}
 
 
 @_whole
@@ -523,6 +546,11 @@ def post_supplier_invoice(ctx, invoice: Dict[str, Any]) -> Dict[str, Any]:
            else money.at(stated_tax, cents))
     terms = str(invoice.get("terms") or "")
     baseline = str(invoice.get("baseline_date") or posting)[:10]
+    discounts = cash_discounts(terms, {
+        "CashDiscount1Days": invoice.get("discount1_days"),
+        "CashDiscount1Percent": invoice.get("discount1_percent"),
+        "CashDiscount2Days": invoice.get("discount2_days"),
+        "CashDiscount2Percent": invoice.get("discount2_percent")})
 
     # The payable is a credit to the supplier; the expense and the input tax
     # are the debits that balance it. Same shape as the entry a real invoice
@@ -536,6 +564,7 @@ def post_supplier_invoice(ctx, invoice: Dict[str, Any]) -> Dict[str, Any]:
         "PaymentBlockingReason": str(invoice.get("payment_block") or ""),
         "NetPaymentDays": invoice.get("net_payment_days"),
         "TransactionCurrency": currency,
+        **discounts,
     }, {
         "GLAccount": "0000400000", "Amount": net, "Text": "Expense",
         "TransactionCurrency": currency,
@@ -587,6 +616,7 @@ def post_supplier_invoice(ctx, invoice: Dict[str, Any]) -> Dict[str, Any]:
         "NetPaymentDays": int(invoice.get("net_payment_days")
                               if invoice.get("net_payment_days") not in (None, "")
                               else terms_of(terms).net_days),
+        **discounts,
         "PaymentBlockingReason": str(invoice.get("payment_block") or ""),
         "PaymentMethod": str(invoice.get("payment_method") or ""),
         # which account to pay into. A supplier's first account unless the

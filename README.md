@@ -482,6 +482,7 @@ in [Inbound Processing of IDocs Received](https://help.sap.com/saphelp_sfin100/h
 | Document date | `E1EDK03` `IDDAT` `012` |
 | Baseline date for payment | `E1EDK03` `IDDAT` `024`, or the document date |
 | Net payment days | `E1EDK18` `QUALF` `003` `TAGE` |
+| Cash discounts | `E1EDK18` `QUALF` `001` and `002`: `TAGE` and `PRZNT` |
 | Who billed you | `E1EDKA1` `PARVW` `LF` or `RS`, `PARTN` and then `LIFNR` |
 | The supplier's invoice number | `E1EDK02` `QUALF` `009` |
 | A line's amount | `E1EDP26` `QUALF` `003`, then `005` |
@@ -502,8 +503,19 @@ key. Zeros in front of the days are not counted, so `0030` is 30. Days that are
 not a whole number from 0 to 999, a percentage that is not from 0 to 100, and one
 `QUALF` given twice with different values are each status `51`.
 
-The mock does not follow that page everywhere. A supplier's cash discount is
-checked and not kept, because nothing here publishes one. SAP reads the vendor's
+**The cash discounts are kept** ([#215](https://github.com/rseufert/mock-sap/issues/215)).
+`001` and `002` become `CashDiscount1Days` and `CashDiscount1Percent`, and
+`CashDiscount2Days` and `CashDiscount2Percent`, on the invoice and on its open
+item. These are SAP's own names for the fields on both entities. An `E1EDK18`
+that states any terms states all of them, so a discount it leaves out is 0.
+Without one, the key's terms answer, and `0002` gives 10 days and 2 percent. A
+`POST` of `A_SupplierInvoice` takes the four fields too, and every open item
+carries them: from its document, or from its terms key. When this mock judges a
+customer's payment net of a discount, it reads the item's first discount.
+`/_mock/open-items` sets the four fields, and a change of `PaymentTerms` there
+brings the new key's discount unless the request gives one.
+
+The mock does not follow that page everywhere. SAP reads the vendor's
 own terms when `E1EDK18` is there and empty, and the mock has none to read. The
 company code (`PARVW` `RE`) and the tax code (`E1EDK04` `MWSKZ`) are not read,
 though the page lists both as mandatory, and nor are the tax code and material

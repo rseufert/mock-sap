@@ -314,6 +314,8 @@ def _flatten_complex(et: EntityType, prop, value) -> Dict[str, Any]:
 OPEN_ITEM_FIELDS = (
     "PaymentBlockingReason", "PaymentRunID", "PaymentRunDate",
     "PaymentTerms", "NetDueDate", "DueCalculationBaseDate",
+    "CashDiscount1Days", "CashDiscount1Percent",
+    "CashDiscount2Days", "CashDiscount2Percent",
     "ClearingAccountingDocument", "ClearingDate", "ClearingCreationDate",
     "ClearingItem", "ClearingDocFiscalYear", "ClearingIsReversed",
 )
@@ -351,6 +353,12 @@ def set_open_item(ctx, payload: dict) -> dict:
     if not values:
         raise SapError(
             "Nothing to set; this route changes %s" % ", ".join(OPEN_ITEM_FIELDS), 400)
+    if "PaymentTerms" in values:
+        # New terms bring their own discount, as posting with them would,
+        # unless the same request says what the discount is (#215).
+        from .documents import cash_discounts
+        for name, value in cash_discounts(values["PaymentTerms"] or "", values).items():
+            values.setdefault(name, value)
     update(ctx.conn, et, keys, values, user=ctx.user)
     row = get(ctx.conn, et, keys)
     return dict(row) if row else {}

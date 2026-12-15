@@ -703,17 +703,17 @@ class TestPayingNetOfADiscount(ReceivableCase):
     NET = "8362.58"                    # 8533.25 less 2%, 170.67 half up
     DISCOUNT = Decimal("170.67")
 
-    def on_terms(self, document, terms="0002", baseline=BASELINE):
+    def on_terms(self, document, terms="0002", baseline=BASELINE, **discounts):
         item = self.receivable(document)
-        status, _, body = self.request("PATCH", "/_mock/open-items", body={
+        status, _, body = self.request("PATCH", "/_mock/open-items", body=dict({
             "AccountingDocument": document, "CompanyCode": item["CompanyCode"],
             "FiscalYear": item["FiscalYear"],
             "AccountingDocumentItem": item["AccountingDocumentItem"],
-            "PaymentTerms": terms, "DueCalculationBaseDate": baseline})
+            "PaymentTerms": terms, "DueCalculationBaseDate": baseline}, **discounts))
         self.assertEqual(status, 200, body)
 
-    def pay_net(self, statement, date, amount=NET):
-        self.on_terms(SMALL[1])
+    def pay_net(self, statement, date, amount=NET, **terms):
+        self.on_terms(SMALL[1], **terms)
         return self.post(line("000001", amount, reference=SMALL[0],
                               action="RCV"), statement=statement, date=date)
 
@@ -737,6 +737,23 @@ class TestPayingNetOfADiscount(ReceivableCase):
                          sorted(set(before) - {SMALL[1]}))
         self.assertEqual(applied["FINDINGS"], [], "an earned discount is not "
                          "something anyone has to go and look at")
+
+    def test_the_item_s_own_discount_is_the_one_judged(self):
+        """#215: a discount the document stated, under a key that offers none,
+        is still a discount; and new terms with none take the old one away."""
+        applied = self.pay_net("00309", "20260910", terms="NT30",
+                               CashDiscount1Days=10, CashDiscount1Percent=2)
+        self.assertEqual([row["ACCOUNTINGDOCUMENT"] for row in applied["CLEARED"]],
+                         [SMALL[1]])
+        self.assertEqual(applied["FINDINGS"], [])
+
+    def test_terms_with_no_discount_offer_none(self):
+        before = self.open_receivables()
+        self.on_terms(SMALL[1], terms="0002")
+        applied = self.pay_net("00310", "20260910", terms="NT30")
+        self.assertEqual(applied["CLEARED"], [])
+        self.assertIn(SMALL[1], self.open_receivables())
+        self.assertEqual(set(before), set(self.open_receivables()))
 
     def test_in_time_the_discount_is_posted_as_a_discount(self):
         applied = self.pay_net("00302", "20260910")
