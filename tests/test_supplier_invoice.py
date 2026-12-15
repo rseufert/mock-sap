@@ -508,6 +508,46 @@ class TestTheTermsSapReads(SupplierInvoiceCase):
         return (body["d"]["PaymentTerms"], body["d"]["NetPaymentDays"],
                 datetime.fromtimestamp(stamp / 1000, timezone.utc).strftime("%Y%m%d"))
 
+    DISCOUNTS = ("CashDiscount1Days", "CashDiscount1Percent",
+                 "CashDiscount2Days", "CashDiscount2Percent")
+
+    def discounts(self, *segments, **kw):
+        """The four discount fields, as the invoice and as its payable say them."""
+        receipt = self.sent(*segments, **kw)
+        self.assertEqual(receipt["STATUS"], "53", receipt)
+        applied = receipt["APPLIED"][0]
+        _, _, body = self.get(
+            SRV + "/A_SupplierInvoice(SupplierInvoice='%s',FiscalYear='%s')"
+            "?$format=json" % (applied["SUPPLIERINVOICE"], applied["FISCALYEAR"]))
+        _, _, items = self.get(
+            CUBE + "?$filter=AccountingDocument%%20eq%%20'%s'&$format=json"
+            % applied["ACCOUNTINGDOCUMENT"])
+        [payable] = [row for row in items["d"]["results"] if row["Supplier"]]
+        invoice = tuple(Decimal(body["d"][name]) for name in self.DISCOUNTS)
+        item = tuple(Decimal(payable[name]) for name in self.DISCOUNTS)
+        self.assertEqual(invoice, item)
+        return invoice
+
+    def test_the_discounts_stated_are_kept_on_the_invoice_and_its_payable(self):
+        """#215: 001 and 002 were checked and then dropped."""
+        self.assertEqual(
+            self.discounts(self.terms("001", "10", "3"), self.terms("002", "20", "2"),
+                           self.terms("003", "30")),
+            (10, 3, 20, 2))
+        self.assertEqual(self.discounts(self.terms("001", "14", "2.5")),
+                         (14, Decimal("2.5"), 0, 0))
+
+    def test_a_key_with_a_discount_gives_it_when_the_file_states_none(self):
+        self.assertEqual(self.discounts(terms="0002"), (10, 2, 0, 0))
+        self.assertEqual(self.discounts(terms="NT30"), (0, 0, 0, 0))
+        self.assertEqual(self.discounts(), (0, 0, 0, 0))
+
+    def test_stated_discounts_beat_the_key_s(self):
+        self.assertEqual(self.discounts(self.terms("001", "5", "1"), terms="0002"),
+                         (5, 1, 0, 0))
+        self.assertEqual(self.discounts(self.terms("003", "45"), terms="0002"),
+                         (0, 0, 0, 0))
+
     def test_003_is_the_net_days_and_gives_no_key(self):
         self.assertEqual(self.due(self.terms("003", "30")), ("", 30, "20261026"))
 
@@ -664,6 +704,32 @@ class TestPostingOneThroughOData(SupplierInvoiceCase):
                     **fields)
         return self.request("POST", SRV + "/A_SupplierInvoice?$format=json",
                             headers=self.csrf_token(), body=body)
+
+    def test_its_cash_discounts_reach_the_payable(self):
+        """#215: the four fields are SAP's, and posted as given."""
+        status, _, created = self.post(SupplierInvoiceIDByInvcgParty="ODATA-DISC",
+                                       CashDiscount1Days="10", CashDiscount1Percent="3",
+                                       CashDiscount2Days="20", CashDiscount2Percent="1.5")
+        self.assertEqual(status, 201, created)
+        _, _, items = self.get(
+            CUBE + "?$filter=AccountingDocument%%20eq%%20'%s'&$format=json"
+            % created["d"]["AccountingDocument"])
+        [payable] = [row for row in items["d"]["results"] if row["Supplier"]]
+        self.assertEqual(
+            [Decimal(payable[name]) for name in ("CashDiscount1Days", "CashDiscount1Percent",
+                                                 "CashDiscount2Days", "CashDiscount2Percent")],
+            [10, 3, 20, Decimal("1.5")])
+
+    def test_a_discount_no_terms_could_state_is_refused(self):
+        for field, value in (("CashDiscount1Percent", "-5"), ("CashDiscount1Percent", "150"),
+                             ("CashDiscount2Days", "-3"), ("CashDiscount1Days", "1000"),
+                             ("CashDiscount2Percent", "NaN")):
+            with self.subTest(field=field, value=value):
+                before = len(self.invoices())
+                status, _, answer = self.post(**{field: value})
+                self.assertEqual(status, 400, answer)
+                self.assertIn(field, answer["error"]["message"]["value"])
+                self.assertEqual(len(self.invoices()), before)
 
     def test_it_posts_an_accounting_document_and_an_open_payable(self):
         status, _, created = self.post()

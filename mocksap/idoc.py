@@ -361,8 +361,14 @@ def _stated_number(raw, where, mestyp="INVOIC"):
     return value
 
 
-def _net_days(terms):
-    """The net payment days E1EDK18 states, or None when it states no terms.
+def _stated_terms(terms):
+    """The terms E1EDK18 states, or None when it states none.
+
+    A dict of the net payment days and the two cash discounts, each as days
+    and a percentage, with 0 for what the file did not give. The days of
+    ``001`` and ``002`` are RBKP-ZBD1T and ZBD2T, and their PRZNT are ZBD1P
+    and ZBD2P. Those are kept on the invoice and its open item as
+    ``CashDiscount1Days`` and so on (#215).
 
     SAP copies the terms from E1EDK18 when any of its segments holds days or a
     percentage (#215): QUALF ``003`` TAGE is the net deadline, and ``001`` and
@@ -379,8 +385,6 @@ def _net_days(terms):
     Beside a ZTERM key the stated 0 does stand, and the invoice is due at once
     and keeps its key: a segment with a value in it is one the page reads.
 
-    The discounts themselves are read to be checked and then not kept: nothing
-    a supplier invoice or its open item publishes has a place for one.
 
     ``terms`` is a list, because a file can give one QUALF twice. The page does
     not say which would win, so two that differ are refused.
@@ -421,7 +425,13 @@ def _net_days(terms):
             days[qualf] = int(raw)
     if not stated:
         return None
-    return days.get("003") or max(days.get("001", 0), days.get("002", 0))
+    return {
+        "net_payment_days": days.get("003") or max(days.get("001", 0), days.get("002", 0)),
+        "discount1_days": days.get("001", 0),
+        "discount1_percent": stated.get(("001", "PRZNT"), Decimal(0)),
+        "discount2_days": days.get("002", 0),
+        "discount2_percent": stated.get(("002", "PRZNT"), Decimal(0)),
+    }
 
 
 def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
@@ -571,7 +581,9 @@ def _apply_invoice(ctx, body: bytes, docnum: str = "") -> List[dict]:
                       or header.get("BELNR") or ""),
         "currency": header.get("CURCY") or "EUR",
         "terms": header.get("ZTERM") or "",
-        "net_payment_days": _net_days(terms),
+        # The days and discounts E1EDK18 states, if it states any; the key
+        # answers for the rest in `post_supplier_invoice`.
+        **(_stated_terms(terms) or {"net_payment_days": None}),
         "gross": gross, "net": None, "tax": tax,
         "document_date": dated,
         "baseline_date": baseline,

@@ -139,14 +139,43 @@ def _add_missing_columns(cur: sqlite3.Cursor, et: EntityType) -> None:
     from .store import initial_value     # store imports this module
 
     have = {row[1] for row in cur.execute('PRAGMA table_info("%s")' % et.name)}
+    added = {}
     for name, p in _columns_with_views(et):
         if name in have:
             continue
         have.add(name)
+        added[name] = p
         cur.execute('ALTER TABLE "%s" ADD COLUMN "%s" %s'
                     % (et.name, name, p.sql_type))
         cur.execute('UPDATE "%s" SET "%s" = ?' % (et.name, name),
                     (initial_value(p),))
+    _discounts_from_terms(cur, et, added)
+
+
+def _discounts_from_terms(cur: sqlite3.Cursor, et: EntityType, added: dict) -> None:
+    """Give rows that predate the cash discount fields the discount of their key.
+
+    Posting gives a document with no discount of its own the one its key
+    offers (#215). A row posted before the fields existed has a key and no
+    discount, and an initial 0 there would read as "no discount offered": a
+    receivable on 0002, paid net of 2% in time, would be left short.
+    """
+    from . import documents             # documents imports this module
+    from .odata import to_db_value
+
+    names = [name for name in documents.CASH_DISCOUNTS if name in added]
+    if not names:
+        return
+    have = {row[1] for row in cur.execute('PRAGMA table_info("%s")' % et.name)}
+    if "PaymentTerms" not in have:
+        return
+    keys = [row[0] for row in cur.execute(
+        'SELECT DISTINCT "PaymentTerms" FROM "%s"' % et.name)]
+    for key in keys:
+        offered = documents.cash_discounts(key or "", {})
+        sets = ", ".join('"%s" = ?' % name for name in names)
+        cur.execute('UPDATE "%s" SET %s WHERE "PaymentTerms" IS ?' % (et.name, sets),
+                    [to_db_value(added[name], offered[name]) for name in names] + [key])
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
@@ -931,6 +960,9 @@ def seed_documents(conn: sqlite3.Connection, rnd: random.Random, today: _dt.date
                 DueCalculationBaseDate=_iso(billed) if owed else None,
                 NetDueDate=(documents.net_due_date(_iso(billed), "NT30")
                             if owed else None),
+                # NT30 offers no discount, and a G/L line has none (#215).
+                CashDiscount1Days=0, CashDiscount1Percent=0,
+                CashDiscount2Days=0, CashDiscount2Percent=0,
                 ClearingAccountingDocument="", ClearingDate=None,
                 ClearingCreationDate=None, ClearingItem="",
                 ClearingDocFiscalYear="", ClearingIsReversed=False))

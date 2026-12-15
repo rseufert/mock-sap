@@ -450,8 +450,9 @@ CASH_DISCOUNT_ACCOUNT = "0048000000"
 def _discount_offered(item: dict, paid_on: str) -> Optional[documents.Discount]:
     """The discount this receivable's terms offer, or None if they offer none.
 
-    Judged from what the item itself says - its terms and the date its due
-    date was counted from (#182) - and from the day the money arrived, which
+    Judged from what the item itself says - its first cash discount, its
+    terms and the date its due date was counted from (#182, #215) - and from
+    the day the money arrived, which
     is the statement's. The base is the item's whole amount: this mock keeps
     no rule for discounting net of tax, and `discount_on` says the base is the
     caller's to choose.
@@ -461,7 +462,8 @@ def _discount_offered(item: dict, paid_on: str) -> Optional[documents.Discount]:
         return None
     offered = documents.discount_on(
         item.get("PaymentTerms") or "", str(baseline)[:10], str(paid_on)[:10],
-        abs(money.of(item["AmountInTransactionCurrency"])))
+        abs(money.of(item["AmountInTransactionCurrency"])),
+        days=item.get("CashDiscount1Days"), percent=item.get("CashDiscount1Percent"))
     return offered if offered.available > 0 else None
 
 
@@ -939,7 +941,10 @@ def _unearned(settled: dict, document: str, index: str, posting: str,
             "document %s"
             % (settled["line"]["line"], item["AccountingDocument"],
                _priced(discount.available, currency), terms,
-               documents.discount_due_date(baseline, terms), posting[:10],
+               documents.discount_due_date(baseline, terms,
+                                           item.get("CashDiscount1Days"),
+                                           item.get("CashDiscount1Percent")),
+               posting[:10],
                index, document))
 
 
