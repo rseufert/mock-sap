@@ -161,6 +161,9 @@ class APostedSupplierInvoice(SupplierInvoiceCase):
         self.assertNotIn("read-only", message)
         _, _, now = self.get(path + "?$format=json")
         self.assertEqual(now["d"]["PurchaseOrderByCustomer"], "ONE")
+        # Both sides as a V2 read gives them, so they compare by eye (#255).
+        self.assertIn("LastChangeDate is %s here and %s in the request"
+                      % (now["d"]["LastChangeDate"], order["LastChangeDate"]), message)
 
     def test_its_items_are_neither_changed_nor_deleted(self):
         _, _, body = self.get(self.invoice + "/to_SuplrInvcItemPurOrdRef?$format=json")
