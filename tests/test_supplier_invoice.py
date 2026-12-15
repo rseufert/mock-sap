@@ -749,6 +749,28 @@ class TestPostingOneThroughOData(SupplierInvoiceCase):
                 self.assertEqual(status, 201, created)
                 self.assertEqual(created["d"]["NetPaymentDays"], value)
 
+    def test_a_whole_number_is_not_made_of_a_fraction_a_boolean_or_too_many_digits(self):
+        """#260: 1.5 posted as 1 and true as 1. #230: 99999999999 was a 500."""
+        for n, value in enumerate((1.5, True, False, 99999999999, 2 ** 31, -2 ** 31 - 1)):
+            with self.subTest(value=value):
+                before = len(self.invoices())
+                status, _, answer = self.post(
+                    SupplierInvoiceIDByInvcgParty="ODATA-INT-%d" % n, NetPaymentDays=value)
+                self.assertEqual(status, 400, answer)
+                self.assertIn("Invalid value '%s' for property 'NetPaymentDays'" % value,
+                              answer["error"]["message"]["value"])
+                self.assertEqual(len(self.invoices()), before)
+        # In Int32's range but not in #251's: the due-date arithmetic it
+        # used to reach was a 500.
+        status, _, answer = self.post(SupplierInvoiceIDByInvcgParty="ODATA-INT-MAX",
+                                      NetPaymentDays=2 ** 31 - 1)
+        self.assertEqual(status, 400, answer)
+        self.assertIn("NetPaymentDays is 2147483647", answer["error"]["message"]["value"])
+        status, _, created = self.post(SupplierInvoiceIDByInvcgParty="ODATA-INT-W",
+                                       NetPaymentDays=30.0)
+        self.assertEqual(status, 201, created)
+        self.assertEqual(created["d"]["NetPaymentDays"], 30)
+
     def test_it_posts_an_accounting_document_and_an_open_payable(self):
         status, _, created = self.post()
         self.assertEqual(status, 201)

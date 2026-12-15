@@ -145,6 +145,26 @@ class APostedSupplierInvoice(SupplierInvoiceCase):
         _, _, after = self.get(self.invoice + "?$format=json")
         self.assertEqual(after["d"], read["d"])
 
+    def test_a_stamp_that_is_not_one_is_400_not_412(self):
+        """#258: "yesterday" and 5 were told the entity changed since the read,
+        and a null was told so in Python's words."""
+        _, _, read = self.get(SALES + "/A_SalesOrder?$top=1&$format=json")
+        order = read["d"]["results"][0]
+        path = SALES + "/A_SalesOrder('%s')" % order["SalesOrder"]
+        for value, says in (("yesterday", "Invalid value 'yesterday'"),
+                            (5, "Invalid value '5'"),
+                            (None, "LastChangeDate")):
+            with self.subTest(value=value):
+                status, _, answer = self.write("PATCH", path, {
+                    "LastChangeDate": value, "PurchaseOrderByCustomer": "NOT-WRITTEN"})
+                self.assertEqual(status, 400, answer)
+                message = answer["error"]["message"]["value"]
+                self.assertIn(says, message)
+                self.assertNotIn("changed after it was read", message)
+                self.assertNotIn("None", message)
+        _, _, now = self.get(path + "?$format=json")
+        self.assertEqual(now["d"]["PurchaseOrderByCustomer"], order["PurchaseOrderByCustomer"])
+
     def test_sent_back_after_it_changed_it_is_412_and_says_why(self):
         """A stale LastChangeDate was refused as read-only, which told the
         client it had tried a forbidden write; its copy was only out of date."""

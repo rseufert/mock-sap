@@ -131,7 +131,11 @@ def _parse_datetime(value: Any) -> Optional[_dt.datetime]:
     s = str(value)
     m = _DATE_RE.match(s)
     if m:
-        return EPOCH + _dt.timedelta(milliseconds=int(m.group(1)))
+        # A date past year 9999 or before year 1 is not a date (#230).
+        try:
+            return EPOCH + _dt.timedelta(milliseconds=int(m.group(1)))
+        except OverflowError:
+            return None
     s = s.replace("Z", "").replace("T", " ").strip()
     for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
         try:
@@ -139,6 +143,9 @@ def _parse_datetime(value: Any) -> Optional[_dt.datetime]:
         except ValueError:
             continue
     return None
+
+
+_INT_BITS = {"Edm.Int16": 16, "Edm.Int32": 32, "Edm.Int64": 64}
 
 
 def to_db_value(prop: Prop, value: Any) -> Any:
@@ -152,7 +159,20 @@ def to_db_value(prop: Prop, value: Any) -> Any:
                 return 1 if value.lower() in ("true", "x", "1") else 0
             return 1 if value else 0
         if t in ("Edm.Int32", "Edm.Int16", "Edm.Int64"):
-            return int(value)
+            # `int()` would take `true` as 1 and cut 1.5 to 1: a value the
+            # client did not send, stored as if it had (#260). A whole number
+            # sent as 30.0 is still 30.
+            if isinstance(value, bool):
+                raise ValueError(value)
+            if isinstance(value, float) and not value.is_integer():
+                raise ValueError(value)
+            number = int(value)
+            # Past its type's width it reached SQLite or the date arithmetic
+            # and came back a 500 (#230).
+            bits = _INT_BITS[t]
+            if not -2 ** (bits - 1) <= number < 2 ** (bits - 1):
+                raise ValueError(value)
+            return number
         if t == "Edm.Decimal":
             # Quantised on the way in, so the column holds the scale the
             # property declares rather than whatever the client happened to
@@ -169,7 +189,7 @@ def to_db_value(prop: Prop, value: Any) -> Any:
             if dt is None:
                 raise ValueError(value)
             return dt.isoformat()
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise SapError(
             "Invalid value '%s' for property '%s' of type %s" % (value, prop.name, t),
             400, target=prop.name,
@@ -268,9 +288,13 @@ def check_writable(et: EntityType, payload: Any, creating: bool,
             continue
         if _unchanged(prop, value, existing, name):
             continue
-        if prop.concurrency and existing is not None and not creating:
+        if prop.concurrency and existing is not None and not creating \
+                and to_db_value(prop, value) is not None:
             # Echoed, not set: the value read has moved since. Saying it is
             # read-only would tell the client it tried a forbidden write.
+            # Only a value that reads as a stamp can be a stale one: anything
+            # else is refused by `to_db_value` as the invalid value it is, and
+            # a null, an attempt to clear it, is refused as read-only (#258).
             raise SapError(
                 "%s is %s here and %s in the request: the entity was changed "
                 "after it was read. Read it again and repeat the change."
