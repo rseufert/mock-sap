@@ -236,6 +236,30 @@ class TestAnEntitySentBackAsItWasRead(V4Case):
         self.assertEqual(status, 400, answer)
         self.assertEqual(self.get(path)[2]["TotalNetAmount"], read["TotalNetAmount"])
 
+    def test_only_echoed_control_information_is_passed_over(self):
+        """An @odata.bind or a misspelt annotation was taken silently: a 204
+        for a write that did not do what was asked."""
+        order = self.an_order()["SalesOrder"]
+        path = V4 + "/SalesOrder('%s')" % order
+        headers = dict(self.csrf_token(), **{"If-Match": "*"})
+        _, _, read = self.get(path)
+        for extra, status in (({"to_Item@odata.bind": ["SalesOrderItem(SalesOrder='%s',"
+                                                       "SalesOrderItem='10')" % order]}, 501),
+                              ({"PurchaseOrderByCustomer@odata.bogus": "x"}, 400),
+                              ({"@odata.nextLink": "x"}, 400)):
+            with self.subTest(extra=extra):
+                got, _, answer = self.request("PATCH", path, headers=headers, body=dict(
+                    extra, PurchaseOrderByCustomer="NOT-WRITTEN"))
+                self.assertEqual(got, status, answer)
+                self.assertEqual(self.get(path)[2]["PurchaseOrderByCustomer"],
+                                 read["PurchaseOrderByCustomer"])
+        got, _, answer = self.request("PATCH", path, headers=headers, body={
+            "@odata.context": read["@odata.context"], "@odata.id": "x",
+            "@odata.etag": read["@odata.etag"], "TotalNetAmount@odata.type": "#Decimal",
+            "PurchaseOrderByCustomer": "ECHOED"})
+        self.assertEqual(got, 204, answer)
+        self.assertEqual(self.get(path)[2]["PurchaseOrderByCustomer"], "ECHOED")
+
 
 class TestV4BusinessPartner(V4Case):
     def test_second_v4_service(self):

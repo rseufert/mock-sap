@@ -23,6 +23,7 @@ JOURNAL = "/sap/opu/odata/sap/API_JOURNALENTRY_SRV"
 BILLING = "/sap/opu/odata/sap/API_BILLING_DOCUMENT_SRV"
 PRODUCT_V4 = "/sap/opu/odata4/sap/api_product/srvd_a2x/sap/api_product/0001"
 PRODUCT_V2 = "/sap/opu/odata/sap/API_PRODUCT_SRV"
+SALES = "/sap/opu/odata/sap/API_SALES_ORDER_SRV"
 SAP_NS = "{http://www.sap.com/Protocols/SAPData}"
 EDM_V2 = "{http://schemas.microsoft.com/ado/2008/09/edm}"
 EDM_V4 = "{http://docs.oasis-open.org/odata/ns/edm}"
@@ -141,6 +142,25 @@ class APostedSupplierInvoice(SupplierInvoiceCase):
         self.assertEqual(self.payable()[0], before)
         _, _, after = self.get(self.invoice + "?$format=json")
         self.assertEqual(after["d"], read["d"])
+
+    def test_sent_back_after_it_changed_it_is_412_and_says_why(self):
+        """A stale LastChangeDate was refused as read-only, which told the
+        client it had tried a forbidden write; its copy was only out of date."""
+        _, _, read = self.get(SALES + "/A_SalesOrder?$top=1&$format=json")
+        order = read["d"]["results"][0]
+        path = SALES + "/A_SalesOrder('%s')" % order["SalesOrder"]
+        body = {name: value for name, value in order.items()
+                if not isinstance(value, dict) or "__deferred" in value}
+        status, _, answer = self.write("PUT", path, dict(body, PurchaseOrderByCustomer="ONE"))
+        self.assertEqual(status, 204, answer)
+        status, _, answer = self.write("PUT", path, dict(body, PurchaseOrderByCustomer="TWO"))
+        self.assertEqual(status, 412, answer)
+        message = answer["error"]["message"]["value"]
+        self.assertIn("LastChangeDate", message)
+        self.assertIn("changed after it was read", message)
+        self.assertNotIn("read-only", message)
+        _, _, now = self.get(path + "?$format=json")
+        self.assertEqual(now["d"]["PurchaseOrderByCustomer"], "ONE")
 
     def test_its_items_are_neither_changed_nor_deleted(self):
         _, _, body = self.get(self.invoice + "/to_SuplrInvcItemPurOrdRef?$format=json")

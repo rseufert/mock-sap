@@ -252,6 +252,14 @@ def check_writable(et: EntityType, payload: Any, creating: bool,
             continue
         if _unchanged(prop, value, existing, name):
             continue
+        if prop.concurrency and existing is not None and not creating:
+            # Echoed, not set: the value read has moved since. Saying it is
+            # read-only would tell the client it tried a forbidden write.
+            raise SapError(
+                "%s is %s here and %s in the request: the entity was changed "
+                "after it was read. Read it again and repeat the change."
+                % (name, existing[name], value), 412,
+                code="/IWBEP/CX_MGW_BUSI_EXCEPTION", target=name)
         _refuse_read_only(prop, creating, name)
 
 

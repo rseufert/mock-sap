@@ -880,8 +880,12 @@ and `1190.000`, or a date as `/Date(...)/` and as ISO, are the same value. If
 it is the same it changes nothing and is accepted; if it differs it is `400` as
 before, naming the property, and nothing is written. Links a read did not
 expand (`{"__deferred": ...}`) and V4 control information (`@odata.context`,
-`@odata.etag`) are not properties and are passed over. A stale value is still a
-change: a `LastChangeDate` read before someone else's write is refused. What
+`@odata.etag`, `@odata.id` and a property's `@odata.type`) are passed over; any
+other `@odata.` key is refused, `@odata.bind` with `501` because this mock binds
+no links that way. A stale value is still a change: a `LastChangeDate` read
+before someone else's write is `412`, saying the entity changed after it was
+read. The round trip is for a read without `$expand`: an expanded navigation
+sent back is a deep update, which this mock does not do (`501`). What
 SAP Gateway does here was not found in a source either; this is the forgiving
 choice.
 
