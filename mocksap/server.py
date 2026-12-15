@@ -288,7 +288,12 @@ class Handler(BaseHTTPRequestHandler):
                                % declared, 400)
             length = int(declared)
             body = self.rfile.read(length) if length else b""
-            response = self._route(method, path, query, headers, body)
+            # HEAD is GET without the body, wherever GET is answered: routed
+            # as GET, and the body dropped when it is sent. Every HEAD was
+            # 405, a CSRF token fetch among them, which SAP's Cloud SDK for
+            # JavaScript makes with HEAD by default (#229).
+            response = self._route("GET" if method == "HEAD" else method,
+                                   path, query, headers, body)
         except SapError as err:
             response = Response.error(err)
         except Exception as exc:  # pragma: no cover - defensive

@@ -278,6 +278,9 @@ The document number comes from a number range, items are numbered `000010`, `000
 `TotalNetAmount` is recalculated from the items, administrative fields are filled in,
 and unset fields come back as ABAP initial values (`""`, `0.000`) rather than `null`.
 Run with `--no-csrf` to switch the check off.
+The token can be fetched with `HEAD` as well as `GET`, as SAP's Cloud SDK for
+JavaScript does by default: `HEAD` answers as `GET` does, without the body,
+wherever `GET` is answered.
 
 ## BAPI / RFC
 
