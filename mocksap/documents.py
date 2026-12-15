@@ -571,6 +571,17 @@ def post_supplier_invoice(ctx, invoice: Dict[str, Any]) -> Dict[str, Any]:
         "CashDiscount1Percent": invoice.get("discount1_percent"),
         "CashDiscount2Days": invoice.get("discount2_days"),
         "CashDiscount2Percent": invoice.get("discount2_percent")})
+    # Held to what an inbound INVOIC's E1EDK18 TAGE can say (#251): a negative
+    # count fell due before its baseline date, which no terms can mean.
+    days = invoice.get("net_payment_days")
+    if days not in (None, ""):
+        try:
+            ok = Decimal(str(days)) == int(days) and 0 <= int(days) <= 999
+        except (ValueError, ArithmeticError):
+            ok = False
+        if not ok:
+            raise SapError("NetPaymentDays is %s, which is not a whole number of days "
+                           "from 0 to 999" % days, 400, target="NetPaymentDays")
 
     # The payable is a credit to the supplier; the expense and the input tax
     # are the debits that balance it. Same shape as the entry a real invoice

@@ -731,6 +731,24 @@ class TestPostingOneThroughOData(SupplierInvoiceCase):
                 self.assertIn(field, answer["error"]["message"]["value"])
                 self.assertEqual(len(self.invoices()), before)
 
+    def test_net_payment_days_no_terms_could_state_are_refused(self):
+        """#251: -5 posted a payable due five days before its baseline date."""
+        for value in (-5, -1, 1000):
+            with self.subTest(value=value):
+                before = len(self.invoices())
+                status, _, answer = self.post(NetPaymentDays=value)
+                self.assertEqual(status, 400, answer)
+                self.assertIn("NetPaymentDays is %s" % value,
+                              answer["error"]["message"]["value"])
+                self.assertEqual(len(self.invoices()), before)
+        for value in (0, 999):
+            with self.subTest(value=value):
+                status, _, created = self.post(
+                    SupplierInvoiceIDByInvcgParty="ODATA-NPD-%d" % value,
+                    NetPaymentDays=value)
+                self.assertEqual(status, 201, created)
+                self.assertEqual(created["d"]["NetPaymentDays"], value)
+
     def test_it_posts_an_accounting_document_and_an_open_payable(self):
         status, _, created = self.post()
         self.assertEqual(status, 201)
