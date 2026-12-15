@@ -196,13 +196,28 @@ def _deliver(ctx, delivered: Dict[str, Dict[str, Any]], announced: str) -> List[
 
         created = ""
         if not known:
-            lines = [(items[position], quantity)
-                     for position, quantity in positions.items() if position in items]
+            already = documents.delivered_so_far(ctx, row)
+            lines = []
+            for position, quantity in positions.items():
+                if position not in items:
+                    continue
+                item = items[position]
+                # A line with no quantity, or 0, takes what is open, as
+                # BAPI_OUTB_DELIVERY_CREATE_SLS reads the same line; it was a
+                # delivery item of 0.000 posted as 53 (#240). Inferred from
+                # the BAPI: no source was found for what SAP's inbound DELVRY
+                # function module does with such a line.
+                quantity = quantity or documents.open_quantity(item, already)
+                if not quantity:
+                    raise NotPosted(
+                        "Position %s of order %s names no quantity, and nothing is "
+                        "open for it, so this DELVRY posts nothing"
+                        % (position, row["SalesOrder"]))
+                lines.append((item, quantity))
             # Refused before anything is written, and as a whole: a DELVRY
             # that would take an item past its tolerance posts nothing and
             # is reported as 51, rather than delivering the lines that fit
             # and leaving the sender to work out which did.
-            already = documents.delivered_so_far(ctx, row)
             for item, quantity in lines:
                 refusal = documents.over_delivery(item, already, quantity)
                 if refusal:

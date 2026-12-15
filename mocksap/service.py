@@ -16,14 +16,14 @@ from . import annotations as sap_annotations
 from . import apply as odata_apply
 from . import delta as odata_delta
 from . import documents
-from . import messages as sap_messages, metadata, metadata4, odata4, store
-from .odata import (SapError, build_orderby, build_where, check_writable,
+from . import messages as sap_messages, metadata, metadata4, odata, odata4, store
+from .odata import (LARGEST, SapError, build_orderby, build_where, check_writable,
                     collection_envelope, entity_envelope, entity_uri,
                     error_payload, etag_for, etag_matches, key_predicate,
                     parse_key_predicate, serialize_entity, to_db_value,
                     to_json_value)
-from .schema import (ENTITY_TYPES, SERVICES, EntityType, Service, capabilities,
-                     service_for_path)
+from .schema import (COMPLEX_TYPES, ENTITY_TYPES, SERVICES, EntityType, Service,
+                     capabilities, service_for_path)
 
 JSON_CT = "application/json;charset=utf-8"
 XML_CT = "application/xml;charset=utf-8"
@@ -217,6 +217,29 @@ def _parse_expand(expr: str, et: EntityType, version: int = 2) -> Dict[str, dict
     return tree
 
 
+def _complex_property(svc: Service, prop, row, rest: List[str]) -> Response:
+    """A structured property read on its own, or one field of it.
+
+    It is stored as one column a field (`Address_City`), so reading the
+    property by its own name was a 500, "No item with that key" (#230).
+    """
+    if not rest:
+        value = (odata4._complex_value(prop, row, []) if svc.version >= 4
+                 else odata._complex_value(prop, row, svc, []))
+        return Response(body={"d": {prop.name: value}})
+    sub = next((p for p in COMPLEX_TYPES[prop.complex_type].props
+                if p.name == rest[0]), None)
+    if sub is None:
+        raise SapError("Resource not found for the segment '%s'" % rest[0], 404)
+    value = to_json_value(sub, row["%s_%s" % (prop.name, sub.name)])
+    if len(rest) == 1:
+        return Response(body={"d": {sub.name: value}})
+    if rest[1:] == ["$value"]:
+        return Response(body="" if value is None else str(value),
+                        content_type="text/plain;charset=utf-8")
+    raise SapError("Resource not found for the segment '%s'" % rest[1], 404)
+
+
 def _int_option(opts, name) -> Optional[int]:
     if name not in opts:
         return None
@@ -226,6 +249,8 @@ def _int_option(opts, name) -> Optional[int]:
         raise SapError("Invalid value for %s: '%s'" % (name, opts[name]), 400)
     if value < 0:
         raise SapError("%s must not be negative" % name, 400)
+    if value > LARGEST:
+        raise SapError("%s is at most %d, not %s" % (name, LARGEST, opts[name]), 400)
     return value
 
 
@@ -475,6 +500,8 @@ def _dispatch(ctx, svc, rest, method, opts, headers, body, xml) -> Response:
         prop = et.prop(tail[0])
         if method != "GET":
             raise SapError("Method %s is not allowed on a property" % method, 405)
+        if prop.complex_type:
+            return _complex_property(svc, prop, row, tail[1:])
         value = to_json_value(prop, row[prop.name])
         if len(tail) == 2 and tail[1] == "$value":
             return Response(body="" if value is None else str(value),
@@ -1051,6 +1078,20 @@ def _posting_fields(et, payload, allowed, what="a supplier invoice",
     return out
 
 
+def _children(et, payload, nav_name):
+    """The entities a deep insert gives for `nav_name`, read as any create's.
+
+    `store.split_payload` holds each to being a JSON object (#151); the two
+    posting routes read the navigation themselves, so `[5]`, `{"results": 7}`
+    or `"abc"` got past it to a 500 (#230).
+    """
+    if payload.get(nav_name) is None:
+        # Left out or null: no items, as these routes always read it.
+        return []
+    _, deep = store.split_payload(et, {nav_name: payload[nav_name]})
+    return deep.get(nav_name, [])
+
+
 def _post_supplier_invoice(ctx, et, payload):
     """A POST to `A_SupplierInvoice` posts the invoice, not just stores a row.
 
@@ -1071,9 +1112,7 @@ def _post_supplier_invoice(ctx, et, payload):
     `post_supplier_invoice`'s own rule, not a second one here.
     """
     invoice = _posting_fields(et, payload, _SUPPLIER_INVOICE)
-    children = payload.get("to_SuplrInvcItemPurOrdRef") or []
-    if isinstance(children, dict):
-        children = children.get("results", [children])
+    children = _children(et, payload, "to_SuplrInvcItemPurOrdRef")
     items = [_posting_fields(ENTITY_TYPES["A_SuplrInvcItemPurOrdRef"], child,
                              _SUPPLIER_INVOICE_ITEM) for child in children]
     if items:
@@ -1118,9 +1157,7 @@ def _post_goods_receipt(ctx, et, payload):
     receipt = _posting_fields(et, payload, _MATERIAL_DOCUMENT,
                               what="a goods receipt",
                               when="the receipt posts")
-    children = payload.get("to_MaterialDocumentItem") or []
-    if isinstance(children, dict):
-        children = children.get("results", [children])
+    children = _children(et, payload, "to_MaterialDocumentItem")
     receipt["items"] = [
         _posting_fields(ENTITY_TYPES["A_MaterialDocumentItem"], child,
                         _MATERIAL_DOCUMENT_ITEM,

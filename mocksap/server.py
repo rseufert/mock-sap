@@ -671,7 +671,7 @@ class Handler(BaseHTTPRequestHandler):
         if rest == "generate":
             if method != "POST":
                 raise SapError("IDoc generation requires POST", 405)
-            payload = json.loads(body.decode("utf-8")) if body.strip() else {}
+            payload = _json_object(body)
             mestyp = str(payload.get("mestyp") or payload.get("MESTYP")
                          or opts.get("mestyp") or "ORDERS")
             # What a message type is generated *from* is the generator's to
@@ -693,7 +693,7 @@ class Handler(BaseHTTPRequestHandler):
         docnum = segments[0]
         if len(segments) == 2 and segments[1] == "status":
             if method in ("PUT", "POST", "PATCH"):
-                payload = json.loads(body.decode("utf-8")) if body.strip() else {}
+                payload = _json_object(body)
                 return Response(body=idoc.set_status(
                     ctx, docnum, str(payload.get("status", "53")), payload.get("text", "")))
             raise SapError("Use PUT to set an IDoc status", 405)
@@ -871,6 +871,25 @@ REDACTED_HEADERS = frozenset((
     "authorization", "cookie", "set-cookie", "x-csrf-token", "proxy-authorization",
 ))
 REDACTED = "<redacted by the mock>"
+
+
+def _json_object(body: bytes) -> Dict[str, Any]:
+    """A request body that is a JSON object, or {} for none; else a 400.
+
+    The IDoc routes read named fields from their body, and `{bad`, `[1]` or a
+    bare `x` reached the first `.get` as a 500 (#230), as `/_mock` once did
+    (#158).
+    """
+    if not body.strip():
+        return {}
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise SapError("The request body is not valid JSON: %s" % exc, 400)
+    if not isinstance(payload, dict):
+        raise SapError("The request body must be a JSON object, not %s"
+                       % _json_kind(payload), 400)
+    return payload
 
 
 def _json_kind(value) -> str:

@@ -30,6 +30,12 @@ class SapError(Exception):
         self.target = target
 
 
+# The largest whole number SQLite stores, and so the largest count, offset or
+# limit a query can carry. One past it was a 500 "Python int too large to
+# convert to SQLite INTEGER" (#230).
+LARGEST = 2 ** 63 - 1
+
+
 def whole_number(value, name: str) -> int:
     """A whole number that is not negative, or a 400 naming what was sent."""
     number = -1
@@ -38,10 +44,13 @@ def whole_number(value, name: str) -> int:
             number = int(value)
             if isinstance(value, float) and value != number:
                 number = -1
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # OverflowError: a JSON 1e999 is a float infinity (#230)
             pass
     if number < 0:
         raise SapError("%s is a whole number, not %r" % (name, value), 400)
+    if number > LARGEST:
+        raise SapError("%s is at most %d, not %s" % (name, LARGEST, value), 400)
     return number
 
 
@@ -509,7 +518,12 @@ class _Filter:
             raw = re.sub(r"[LlmMdDfF]$", "", text)
             if raw != text and self.version >= 4:
                 raise self.wrong_dialect(text, raw)
-            return _Frag("?", [float(raw) if "." in raw else int(raw)])
+            number = float(raw) if "." in raw else int(raw)
+            if isinstance(number, int) and abs(number) > LARGEST:
+                # Past what SQLite binds as an integer, so compared as the
+                # double a decimal column already is (#230).
+                number = float(number)
+            return _Frag("?", [number])
         if kind == "dtlit":
             value = text.split("'", 1)[1][:-1]
             if self.version >= 4:
@@ -674,7 +688,12 @@ def build_where(expr: str, et: EntityType, version: int = 2) -> Tuple[str, List[
     service accepted the literals of the version it does not speak and refused
     its own (#165).
     """
-    return _Filter(tokenize(expr), et, version).parse()
+    try:
+        return _Filter(tokenize(expr), et, version).parse()
+    except RecursionError:
+        # Each "(" is a few frames of the parser; a filter that nests deeper
+        # than Python's stack is not one a client sends on purpose (#230).
+        raise FilterError("$filter is nested too deeply to read")
 
 
 def build_orderby(expr: str, et: EntityType) -> str:

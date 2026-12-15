@@ -16,13 +16,14 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import re
+import sqlite3
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
 from . import clock, db, documents, money, store, xmlbody
-from .odata import SapError, whole_number
+from .odata import LARGEST, SapError, whole_number
 from .schema import ENTITY_TYPES
 
 SOAP_NS = "urn:sap-com:document:sap:soap:functions:mc-style"
@@ -126,10 +127,44 @@ def _num(struct, name, default=0, parameter: str = "", row: int = 0,
     if not readable:
         raise Unreadable("%s '%s' is not a number; write it like 1234.56"
                          % (name, value), name, parameter, row)
+    try:
+        # Three places is the most any of these fields has. A number that
+        # cannot be held at three is too large for any of them, and was a
+        # 500 from wherever it was first rounded (#240: AMT_DOCCUR 1e40).
+        money.at(number, 3)
+    except ValueError:
+        raise Unreadable("%s %s is too large for an ABAP number field"
+                         % (name, value), name, parameter, row)
     if quantity and number < 0:
         raise Unreadable("%s %s is less than nothing" % (name, value),
                          name, parameter, row)
     return number
+
+
+def _price_unit(item, parameter: str = "", row: int = 0):
+    """How many units `NET_PRICE` is for: 1 when left out, never 0 (#240).
+
+    A price per nothing was taken, and what an item then cost was a division
+    the mock never did.
+    """
+    number = _num(item, "PRICE_UNIT", 1, quantity=True, parameter=parameter, row=row)
+    if number == 0:
+        raise Unreadable("PRICE_UNIT 0 is a price for no units; leave it out "
+                         "for a price per unit", "PRICE_UNIT", parameter, row)
+    return number
+
+
+def _count(struct, name, parameter: str = ""):
+    """A count of rows (`MAXROWS`, `ROWCOUNT`, `ROWSKIPS`): 0 when left out.
+
+    Held to a whole number that is not negative (#240). `-1` was taken, and
+    what a negative limit or offset meant was SQLite's to decide.
+    """
+    number = _num(struct, name, quantity=True, parameter=parameter)
+    if number != number.to_integral_value() or number > LARGEST:
+        raise Unreadable("%s %s is not a whole number of rows"
+                         % (name, field(struct, name, None)), name, parameter, 0)
+    return int(number)
 
 
 # --------------------------------------------------------------------------
@@ -336,7 +371,7 @@ def _po_create(ctx, params):
             "OrderQuantity": _num(item, "QUANTITY", 1, quantity=True, **at),
             "PurchaseOrderQuantityUnit": str(field(item, "PO_UNIT", "PC")) or "PC",
             "NetPriceAmount": _num(item, "NET_PRICE", **at),
-            "NetPriceQuantity": _num(item, "PRICE_UNIT", 1, quantity=True, **at),
+            "NetPriceQuantity": _price_unit(item, **at),
             "DocumentCurrency": str(field(header, "CURRENCY", "EUR")) or "EUR",
             "TaxCode": str(field(item, "TAX_CODE", "V1")),
         })
@@ -728,7 +763,7 @@ def _bp_address_fields(address) -> dict:
 @function("BAPI_CUSTOMER_GETLIST", "CustomerGetList")
 def _customer_getlist(ctx, params):
     bp = ENTITY_TYPES["A_BusinessPartner"]
-    max_rows = int(_num(params, "MAXROWS"))
+    max_rows = _count(params, "MAXROWS")
     wanted = [str(field(row, "SIGN", "I")) and str(field(row, "LOW", ""))
               for row in (param(params, "IDRANGE") or [])]
     wanted = [value.lstrip("0") or value for value in wanted if value]
@@ -1028,7 +1063,23 @@ def _options_where(et, lines) -> tuple:
                 raise SapError(
                     "Field %s does not exist in table %s" % (value, et.name), 400,
                     code="FIELD_NOT_VALID")
-    return " ".join(sql), binds
+    where = " ".join(sql)
+    # Each token is checked, not their order: `SalesOrder = ` with nothing to
+    # compare with was SQL that did not parse, and a 500 (#230). SQLite parses
+    # before it looks a column up, so a database with no tables tells a
+    # condition that does not parse from one that does.
+    # One connection a call: it costs microseconds, and one shared between
+    # the server's threads would need a lock of its own.
+    grammar = sqlite3.connect(":memory:")
+    try:
+        grammar.execute("EXPLAIN SELECT 1 WHERE " + where, binds)
+    except sqlite3.OperationalError as exc:
+        if "syntax error" in str(exc) or "incomplete input" in str(exc):
+            raise SapError("OPTIONS '%s' is not a condition" % text, 400,
+                           code="OPTION_NOT_VALID")
+    finally:
+        grammar.close()
+    return where, binds
 
 
 @function("RFC_READ_TABLE", "RfcReadTable", bapiret=False)
@@ -1062,8 +1113,8 @@ def _rfc_read_table(ctx, params):
         wanted = list(columns)
 
     where, binds = _options_where(et, param(params, "OPTIONS") or [])
-    skip = int(_num(params, "ROWSKIPS"))
-    count = int(_num(params, "ROWCOUNT"))
+    skip = _count(params, "ROWSKIPS")
+    count = _count(params, "ROWCOUNT")
     rows = store.query(ctx.conn, et, where, binds, "", count or None, skip or None)
 
     # width per field, the way the dictionary would define it
