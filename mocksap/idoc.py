@@ -916,7 +916,14 @@ def _store_idoc(ctx, docnum, idoctyp, mestyp, xml, direction="1", status="03") -
 
 def generate_invoic02(ctx, sales_order: str) -> dict:
     """Render a stored sales order as an outbound INVOIC02, the way a billing
-    document for it would leave the system."""
+    document for it would leave the system.
+
+    Written with the codes SAP reads an inbound invoice by (#210), so that the
+    file a client learns from is one SAP would read for the same amounts: the
+    total with tax in E1EDS01 ``011``, the tax in E1EDK04 ``MWSBT``, the date
+    in E1EDK03 ``012``, a line's amount in E1EDP26 ``003`` and the customer's
+    purchase order in E1EDK02 and E1EDP02 ``001``. Our own order is ``002``.
+    """
     row, items, partner, address = _sales_order_context(ctx, sales_order)
     # the invoice is a document, not a number: create it, then render it
     invoice = documents.create_billing_document(ctx, row, items)
@@ -927,6 +934,7 @@ def generate_invoic02(ctx, sales_order: str) -> dict:
     currency = row["TransactionCurrency"]
     cents = money.CURRENCY_SCALE
     net, tax = invoice["net"], invoice["tax"]
+    customer_po = row["PurchaseOrderByCustomer"] or ""
 
     segments = [
         _control_record(docnum, "INVOIC02", "INVOIC", ctx.client),
@@ -936,9 +944,14 @@ def generate_invoic02(ctx, sales_order: str) -> dict:
             "NTGEW": money.text(net, 3), "BSART": "INVO",
         }),
         _seg("E1EDK02", {"QUALF": "009", "BELNR": billing, "DATUM": today}),
-        _seg("E1EDK02", {"QUALF": "001", "BELNR": row["SalesOrder"], "DATUM": doc_date}),
-        _seg("E1EDK03", {"IDDAT": "026", "DATUM": today}),
-        _seg("E1EDK03", {"IDDAT": "012", "DATUM": doc_date}),
+        _seg("E1EDK02", {"QUALF": "002", "BELNR": row["SalesOrder"], "DATUM": doc_date}),
+    ]
+    if customer_po:
+        segments.append(_seg("E1EDK02", {"QUALF": "001", "BELNR": customer_po}))
+    segments += [
+        _seg("E1EDK03", {"IDDAT": "012", "DATUM": today}),
+        _seg("E1EDK04", {"MWSBT": money.text(tax, cents),
+                         "MSATZ": money.text(documents.TAX_RATE * 100, 2)}),
         _partner_segment("RE", row["SoldToParty"], partner, address),
         _partner_segment("RG", row["SoldToParty"], partner, address),
         _partner_segment("AG", row["SoldToParty"], partner, address),
@@ -948,7 +961,13 @@ def generate_invoic02(ctx, sales_order: str) -> dict:
         amount = money.of(item["NetAmount"])
         price = (money.at(amount / quantity, money.CURRENCY_SCALE)
                  if quantity else amount)
-        children = "".join([
+        orders = [_seg("E1EDP02", {"QUALF": "002", "BELNR": row["SalesOrder"],
+                                   "ZEILE": item["SalesOrderItem"]})]
+        if customer_po:
+            # Without ZEILE: the line of the customer's order is theirs, and
+            # this order does not record it.
+            orders.insert(0, _seg("E1EDP02", {"QUALF": "001", "BELNR": customer_po}))
+        children = "".join(orders + [
             _seg("E1EDP19", {"QUALF": "002", "IDTNR": item["Material"],
                              "KTEXT": item["SalesOrderItemText"]}),
             _seg("E1EDP26", {"QUALF": "003", "BETRG": money.text(amount, cents)}),
@@ -959,12 +978,10 @@ def generate_invoic02(ctx, sales_order: str) -> dict:
             "MENEE": item["RequestedQuantityUnit"], "PSTYV": item["SalesOrderItemCategory"],
             "WERKS": item["Plant"], "VPREI": money.text(price, cents),
             "NETWR": money.text(amount, cents),
-            "CURCY": currency, "VGBEL": row["SalesOrder"], "VGPOS": item["SalesOrderItem"],
+            "CURCY": currency,
         }, children))
-    for sumid, total in (("010", net + tax), ("011", net), ("205", tax)):
-        segments.append(_seg("E1EDS01", {"SUMID": sumid,
-                                         "SUMME": money.text(total, cents),
-                                         "SUNIT": currency}))
+    segments.append(_seg("E1EDS01", {"SUMID": "011", "SUMME": money.text(net + tax, cents),
+                                     "SUNIT": currency}))
 
     xml = ('<?xml version="1.0" encoding="utf-8"?><INVOIC02><IDOC BEGIN="1">%s'
            "</IDOC></INVOIC02>" % "".join(segments))

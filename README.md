@@ -520,9 +520,17 @@ in it and where the value goes. The refusal is the mock's own rule: SAP defines
 `NETWR` on `E1EDP01`, for one, and its page does not say what happens to an
 invoice that gives a line amount only there.
 
-`POST /sap/bc/idoc/generate` still writes the old codes on the `INVOIC02` it
-makes from a sales order, because SAP's page covers only the inbound side. Do not
-use that document as a pattern for one you send in.
+**The `INVOIC02` that `POST /sap/bc/idoc/generate` makes from a sales order uses
+the same codes** ([#210](https://github.com/rseufert/mock-sap/issues/210)): the total
+with tax in `011` alone, the tax and its rate in `E1EDK04`, the date of the bill in
+`012`, and each line's amount in `E1EDP26` `003`. The customer's purchase order is
+`E1EDK02` `001`, and on each line `E1EDP02` `001` without `ZEILE`, because the mock
+does not know the customer's line. The sales order is `002`. SAP's page is about
+reading an invoice, not writing one, so these are the codes a receiving SAP
+reads, which is what a client learning from the mock's own output needs. Sent
+back in with a supplier as `LF`, the file posts for the total it states. Up to
+0.23.0 it carried the old codes, the sales order as `001` and the order date as
+`012`.
 
 Two things about this are the point. **The HTTP status stays `201`**: the IDoc
 *was* received, a docnum *was* issued, and the failure is in the status record

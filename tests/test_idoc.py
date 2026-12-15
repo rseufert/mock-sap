@@ -5,6 +5,7 @@ import datetime
 import json
 import re
 import unittest
+from decimal import Decimal
 from xml.etree import ElementTree as ET
 
 from support import MockServerCase, SRV, finsta, invoic, line
@@ -127,18 +128,46 @@ class TestInvoiceAndDelivery(MockServerCase):
             self.assertTrue(root.findall(".//" + segment), segment)
 
         # the reference back to the order, and the partner roles a bill carries
-        qualifiers = [e.find("QUALF").text for e in root.findall(".//E1EDK02")]
-        self.assertIn("009", qualifiers)
-        self.assertIn("001", qualifiers)
+        references = {e.find("QUALF").text: e.find("BELNR").text
+                      for e in root.findall(".//E1EDK02")}
+        self.assertEqual(references["009"], body["billing_document"])
+        self.assertEqual(references["002"], order, "our own order is 002 (#210)")
         roles = [e.find("PARVW").text for e in root.findall(".//E1EDKA1")]
         self.assertEqual(set(roles), {"RE", "RG", "AG"})
 
-        totals = {e.find("SUMID").text: float(e.find("SUMME").text)
+        # SAP's codes (#210): the total with tax in 011 alone, the tax in E1EDK04,
+        # the date in 012, and none of the codes the mock wrote before
+        totals = {e.find("SUMID").text: Decimal(e.find("SUMME").text)
                   for e in root.findall(".//E1EDS01")}
-        self.assertAlmostEqual(totals["010"], totals["011"] + totals["205"], places=2)
-
+        tax = Decimal(root.find(".//E1EDK04/MWSBT").text)
         _, _, entity = self.get(SRV + "/A_SalesOrder('%s')?$format=json" % order)
-        self.assertAlmostEqual(totals["011"], float(entity["d"]["TotalNetAmount"]), places=2)
+        self.assertEqual(list(totals), ["011"])
+        self.assertEqual(totals["011"] - tax, Decimal(entity["d"]["TotalNetAmount"]))
+        self.assertEqual([e.find("IDDAT").text for e in root.findall(".//E1EDK03")], ["012"])
+        lines = [Decimal(e.text) for e in
+                 root.findall(".//E1EDP01/E1EDP26[QUALF='003']/BETRG")]
+        self.assertEqual(sum(lines), totals["011"] - tax)
+        self.assertIsNone(root.find(".//E1EDP01/VGBEL"))
+
+    def test_a_generated_invoic02_is_read_back_for_the_same_amounts(self):
+        """The file a client learns from is one this mock, and SAP, would post.
+
+        Sent in as the bill of a supplier - its partner `LF` - it posts for the
+        total it states. With the old codes it was status 51, and before 0.23.0
+        it posted for the net.
+        """
+        order = self.an_order()
+        _, _, body = self.generate("INVOIC", order)
+        root = ET.fromstring(body["xml"])
+        gross = root.find(".//E1EDS01[SUMID='011']/SUMME").text
+        xml = body["xml"].replace("<PARVW>RG</PARVW>", "<PARVW>LF</PARVW>", 1)
+        xml = re.sub(r"(<PARVW>LF</PARVW><PARTN>)[^<]*", r"\g<1>1000009", xml)
+        status, _, receipt = self.request(
+            "POST", "/sap/bc/idoc", body=xml,
+            headers=dict(self.csrf_token(), **{"Content-Type": "application/xml",
+                                               "Accept": "application/json"}))
+        self.assertEqual((status, receipt["STATUS"]), (201, "53"), receipt)
+        self.assertIn("EUR %s payable to 1000009" % gross, receipt["APPLIED"][0]["MESSAGE"])
 
     def test_delvry07(self):
         order = self.an_undelivered_order()["SalesOrder"]
