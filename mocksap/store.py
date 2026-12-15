@@ -250,8 +250,18 @@ def split_payload(et: EntityType, payload: dict):
     for key, value in payload.items():
         if key in ("__metadata", "__count", "__deferred"):
             continue
+        if "@odata." in key:
+            # V4 control information - `@odata.context`, `@odata.etag`, a
+            # property's `@odata.type` - which a read puts on the entity and a
+            # client sending it back carries along. It is not a property (#250).
+            continue
         nav = et.nav(key)
         if nav is not None:
+            if isinstance(value, dict) and set(value) == {"__deferred"}:
+                # What a read gives for a link it did not expand: a pointer,
+                # not entities. Sent back with the rest of what was read, it
+                # asks for nothing to be written (#250).
+                continue
             if isinstance(value, dict) and "results" in value:
                 value = value["results"]
             if isinstance(value, dict):

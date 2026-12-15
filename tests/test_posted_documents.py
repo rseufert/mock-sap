@@ -93,6 +93,55 @@ class APostedSupplierInvoice(SupplierInvoiceCase):
                                        {"PaymentMethod": "T", "BPBankAccountInternalID": "0001"})
         self.assertEqual(status, 204, answer)
 
+    def test_read_whole_and_sent_back_with_a_new_block_it_is_taken(self):
+        """#250: every read-only property echoed at its own value was a 400, so
+        a client replacing the entity with what it read could never block it."""
+        _, _, read = self.get(self.invoice + "?$format=json")
+        for method in ("PUT", "PATCH", "MERGE"):
+            with self.subTest(method=method):
+                block = {"PUT": "A", "PATCH": "B", "MERGE": ""}[method]
+                body = dict(read["d"], PaymentBlockingReason=block)
+                status, _, answer = self.write(method, self.invoice, body)
+                self.assertEqual(status, 204, answer)
+                self.assertEqual(self.payable()[0]["PaymentBlockingReason"], block)
+                _, _, after = self.get(self.invoice + "?$format=json")
+                self.assertEqual({name: value for name, value in after["d"].items()
+                                  if value != read["d"][name]},
+                                 {"PaymentBlockingReason": block} if block else {})
+
+    def test_a_read_only_property_sent_at_its_own_value_in_another_spelling(self):
+        _, _, read = self.get(self.invoice + "?$format=json")
+        gross = read["d"]["InvoiceGrossAmount"]
+        for body in ({"InvoiceGrossAmount": gross + "0", "PaymentBlockingReason": "A"},
+                     {"PostingDate": read["d"]["PostingDate"], "PaymentBlockingReason": "B"},
+                     {"PostingDate": self.iso(read["d"]["PostingDate"]),
+                      "PaymentBlockingReason": "C"}):
+            with self.subTest(body=body):
+                status, _, answer = self.write("PATCH", self.invoice, body)
+                self.assertEqual(status, 204, answer)
+
+    @staticmethod
+    def iso(stamp):
+        from datetime import datetime, timezone
+        millis = int(stamp[len("/Date("):-len(")/")])
+        return datetime.fromtimestamp(millis / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+    def test_sent_back_changed_it_is_still_refused_and_nothing_is_written(self):
+        _, _, read = self.get(self.invoice + "?$format=json")
+        before = self.payable()[0]
+        for method in ("PUT", "PATCH"):
+            for name, value in (("InvoiceGrossAmount", "5.00"),
+                                ("InvoicingParty", "1000001"),
+                                ("CreatedByUser", "SOMEONE")):
+                with self.subTest(method=method, name=name):
+                    body = dict(read["d"], PaymentBlockingReason="A", **{name: value})
+                    status, _, answer = self.write(method, self.invoice, body)
+                    self.assertEqual(status, 400, answer)
+                    self.assertIn(name, answer["error"]["message"]["value"])
+        self.assertEqual(self.payable()[0], before)
+        _, _, after = self.get(self.invoice + "?$format=json")
+        self.assertEqual(after["d"], read["d"])
+
     def test_its_items_are_neither_changed_nor_deleted(self):
         _, _, body = self.get(self.invoice + "/to_SuplrInvcItemPurOrdRef?$format=json")
         item = body["d"]["results"][0]

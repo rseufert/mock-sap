@@ -188,8 +188,17 @@ def to_db_value(prop: Prop, value: Any) -> Any:
 # --------------------------------------------------------------------------
 
 
-def check_writable(et: EntityType, payload: Any, creating: bool) -> None:
+def check_writable(et: EntityType, payload: Any, creating: bool,
+                   existing: Optional[Any] = None) -> None:
     """Refuse a payload that writes a property `$metadata` declares read-only.
+
+    On an update, `existing` is the row as stored. A read-only property sent
+    back at the value it already has changes nothing, and is let through: a
+    client that reads an entity and sends the whole of it back with one field
+    changed - SAP's Cloud SDK does, when told to replace with PUT - would
+    otherwise be refused for every read-only field it echoed (#250). Sent
+    with any other value it is refused as before. Keys get the same treatment
+    in `store.update`.
 
     `Prop.creatable` and `Prop.updatable` are what `metadata.py` renders as
     `sap:creatable="false"` and `sap:updatable="false"`, so the check and the
@@ -235,12 +244,33 @@ def check_writable(et: EntityType, payload: Any, creating: bool) -> None:
             ct = COMPLEX_TYPES[prop.complex_type]
             for sub_name in value:
                 sub = ct.prop(sub_name)
-                if sub is not None:
+                if sub is not None and not _unchanged(
+                        sub, value[sub_name], existing, "%s_%s" % (name, sub_name)):
                     _refuse_read_only(sub, creating, "%s/%s" % (name, sub_name))
             continue
         if prop.key:
             continue
+        if _unchanged(prop, value, existing, name):
+            continue
         _refuse_read_only(prop, creating, name)
+
+
+def _unchanged(prop: Prop, sent: Any, existing: Optional[Any], column: str) -> bool:
+    """Whether `sent` is what the row already holds there, once stored (#250).
+
+    Compared as stored, so `1190.00` and `1190.000`, or a date as `/Date()/`
+    and as ISO, are the same value. Something that cannot be stored is not.
+    """
+    if existing is None:
+        return False
+    try:
+        stored = existing[column]
+    except (KeyError, IndexError):
+        return False
+    try:
+        return str(to_db_value(prop, sent)) == str(to_db_value(prop, stored))
+    except SapError:
+        return False
 
 
 def _refuse_read_only(prop: Prop, creating: bool, target: str) -> None:
