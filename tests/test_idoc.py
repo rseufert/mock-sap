@@ -643,6 +643,27 @@ class TestInvoiceAndDelivery(MockServerCase):
         self.assertEqual(ET.fromstring(second["xml"]).find(".//E1EDS01/SUMME").text,
                          ET.fromstring(first["xml"]).find(".//E1EDS01/SUMME").text)
 
+    def test_a_billing_that_fails_partway_leaves_no_document_to_render(self):
+        """The journal entry failing leaves no billing document behind, so the
+        next call bills the order properly rather than rendering a document
+        with no accounting document and no receivable."""
+        from unittest import mock
+        from mocksap import documents
+        order = self.an_undelivered_order()["SalesOrder"]
+
+        def fails(*args, **kwargs):
+            raise RuntimeError("the journal entry could not be posted")
+
+        with mock.patch.object(documents, "post_journal_entry", fails):
+            status, _, _ = self.generate("INVOIC", order)
+        self.assertEqual(status, 500)
+        self.assertEqual(self.billing_documents_of(order), [])
+
+        status, _, generated = self.generate("INVOIC", order)
+        self.assertEqual(status, 201)
+        self.assertEqual(self.billing_documents_of(order), [generated["billing_document"]])
+        self.assertRegex(generated["accounting_document"], r"^\d{10}$")
+
     def test_an_order_billed_in_the_seed_is_rendered_from_its_document(self):
         _, _, body = self.get(self.BILLING + "/A_BillingDocument?$top=1&$expand=to_Item"
                               "&$format=json")

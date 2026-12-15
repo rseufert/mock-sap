@@ -750,7 +750,6 @@ def balance_of(lines: List[Dict[str, Any]]) -> Decimal:
 TAX_RATE = Decimal("0.19")
 
 
-@_whole
 def billing_document_of(ctx, order) -> Optional[Dict[str, Any]]:
     """The billing document an order already has, as `create_billing_document`
     answers, or None. The latest, where there are several (#228)."""
@@ -768,6 +767,7 @@ def billing_document_of(ctx, order) -> Optional[Dict[str, Any]]:
             "net": net, "tax": tax, "gross": net + tax}
 
 
+@_whole
 def create_billing_document(ctx, order, items=None, tax_rate=TAX_RATE
                             ) -> Dict[str, Any]:
     """Invoice a sales order, and post the journal entry that follows from it."""
