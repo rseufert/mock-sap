@@ -125,11 +125,13 @@ class OneThroughOData(CreditMemoCase):
         self.assertEqual(len(self.invoices()), before)
 
 
-class APaymentDoesNotPayOne(CreditMemoCase):
+class StatementCase(CreditMemoCase):
     def statement(self, *lines):
         receipt = self.send(finsta("".join(lines)))
         return receipt["APPLIED"][0]
 
+
+class APaymentDoesNotPayOne(StatementCase):
     def test_a_line_naming_only_a_credit_memo_is_refused_and_says_why(self):
         memo = self.credit_memo("CM-PAY")
         applied = self.statement(line("000001", "357.00-", reference="CM-PAY"))
@@ -147,6 +149,125 @@ class APaymentDoesNotPayOne(CreditMemoCase):
         self.assertEqual(len(applied["CLEARED"]), 1, applied)
         self.assertNotEqual(self.payable(invoice["ACCOUNTINGDOCUMENT"])
                             ["ClearingAccountingDocument"], "")
+
+
+class NettedAgainstAnInvoice(StatementCase):
+    """#242's second half: one payment of the difference settles both."""
+
+    posted = 0
+
+    # The server and its ledger last the class, so each test posts its own
+    # pair under numbers no other test uses.
+    def setUp(self):
+        super().setUp()
+        NettedAgainstAnInvoice.posted += 1
+        tag = "N%03d" % NettedAgainstAnInvoice.posted
+        self.inv_ref, self.memo_ref = "INV-" + tag, "CM-" + tag
+        self.memo = self.credit_memo(self.memo_ref)["ACCOUNTINGDOCUMENT"]
+        self.inv = self.send(invoic(reference=self.inv_ref))["APPLIED"][0]["ACCOUNTINGDOCUMENT"]
+        self.both = [self.inv_ref, self.memo_ref]
+
+    def test_one_payment_of_the_difference_clears_both(self):
+        applied = self.statement(line("000001", "833.00-",
+                                      reference=self.both))
+        self.assertEqual(applied["UNPROCESSED"], [], applied)
+        cleared = {row["ACCOUNTINGDOCUMENT"]: row for row in applied["CLEARED"]}
+        self.assertEqual((cleared[self.inv]["AMOUNT"], cleared[self.memo]["AMOUNT"]),
+                         ("1190.00", "-357.00"))
+        [payment] = {row["CLEARINGDOCUMENT"] for row in applied["CLEARED"]}
+        for document in (self.inv, self.memo):
+            self.assertEqual(self.payable(document)["ClearingAccountingDocument"], payment)
+        rows = self.items(payment)
+        bank = [row for row in rows if row["GLAccount"] == "0000113100"]
+        self.assertEqual([(row["DebitCreditCode"], row["AmountInTransactionCurrency"])
+                          for row in bank], [("H", "833.000")])
+        supplier = sorted((row["DebitCreditCode"], row["AmountInTransactionCurrency"])
+                          for row in rows if row["AccountingDocumentItemType"] == "K")
+        self.assertEqual(supplier, [("H", "357.000"), ("S", "1190.000")])
+        self.assertTrue(all(row["ClearingAccountingDocument"] for row in rows
+                            if row["AccountingDocumentItemType"] == "K"),
+                        "the payment's own supplier lines are not left open")
+
+    def test_a_note_naming_both_does_the_same(self):
+        applied = self.statement(line("000001", "833.00-",
+                                      note="Invoice %s less credit memo %s" % tuple(self.both)))
+        self.assertEqual(len(applied["CLEARED"]), 2, applied)
+
+    def test_any_other_amount_clears_nothing_and_names_both(self):
+        applied = self.statement(line("000001", "800.00-",
+                                      reference=self.both))
+        self.assertEqual(applied["CLEARED"], [])
+        reason = applied["UNPROCESSED"][0]["REASON"]
+        self.assertIn("credit memo item %s" % self.memo, reason)
+        self.assertIn("357.00 EUR", reason)
+        self.assertIn("800.00 EUR", reason)
+        self.assertEqual(self.payable(self.memo)["ClearingAccountingDocument"], "")
+
+    def test_two_readings_that_fit_are_no_answer(self):
+        other = self.send(invoic(reference="INV-833", gross="833.00", net="700.00",
+                                 tax="133.00"))["APPLIED"][0]["ACCOUNTINGDOCUMENT"]
+        applied = self.statement(line("000001", "833.00-",
+                                      reference=self.both + ["INV-833"]))
+        self.assertEqual(applied["CLEARED"], [])
+        reason = applied["UNPROCESSED"][0]["REASON"]
+        self.assertIn(" or ", reason)
+        self.assertIn(other, reason)
+
+    def test_another_suppliers_credit_memo_is_not_netted(self):
+        self.send(invoic(reference="CM-THEIRS", supplier="1000010", bsart="CRME",
+                         gross="357.00", net="300.00", tax="57.00"))
+        applied = self.statement(line("000001", "833.00-",
+                                      reference=[self.inv_ref, "CM-THEIRS"]))
+        self.assertEqual(applied["CLEARED"], [])
+
+    def test_the_payment_coming_back_reopens_both(self):
+        self.statement(line("000001", "833.00-", reference=self.both))
+        applied = self.statement(line("000001", "833.00", action="RET",
+                                      reference=self.both))
+        self.assertEqual(applied["UNPROCESSED"], [], applied)
+        self.assertEqual(sorted(row["AMOUNT"] for row in applied["REOPENED"]),
+                         ["-357.00", "1190.00"])
+        memo = self.payable(self.memo)
+        self.assertEqual((memo["ClearingAccountingDocument"], memo["DebitCreditCode"]),
+                         ("", "S"))
+        self.assertEqual(self.payable(self.inv)["ClearingAccountingDocument"], "")
+        # The bank gets back what it paid: 1190 in, 357 out.
+        moved = [(row["DebitCreditCode"], row["AmountInTransactionCurrency"])
+                 for row_ in applied["REOPENED"]
+                 for row in self.items(row_["REVERSALDOCUMENT"])
+                 if row["GLAccount"] == "0000113100"]
+        self.assertEqual(sorted(moved), [("H", "357.000"), ("S", "1190.000")])
+
+    def test_and_netted_again_it_clears_both_again(self):
+        self.statement(line("000001", "833.00-", reference=self.both))
+        self.statement(line("000001", "833.00", action="RET",
+                            reference=self.both))
+        applied = self.statement(line("000001", "833.00-",
+                                      reference=self.both))
+        self.assertEqual(len(applied["CLEARED"]), 2, applied)
+
+
+class RefundedBySupplier(StatementCase):
+    def test_money_arriving_for_a_credit_memo_clears_it(self):
+        memo = self.credit_memo("CM-REF")["ACCOUNTINGDOCUMENT"]
+        applied = self.statement(line("000001", "357.00", action="RCV",
+                                      reference="CM-REF"))
+        self.assertEqual(applied["UNPROCESSED"], [], applied)
+        [row] = applied["CLEARED"]
+        self.assertEqual((row["ACCOUNTINGDOCUMENT"], row["AMOUNT"]), (memo, "-357.00"))
+        rows = self.items(row["CLEARINGDOCUMENT"])
+        self.assertEqual([(r["DebitCreditCode"], r["AmountInTransactionCurrency"])
+                          for r in rows if r["GLAccount"] == "0000113100"],
+                         [("S", "357.000")])
+        self.assertNotEqual(self.payable(memo)["ClearingAccountingDocument"], "")
+
+    def test_for_another_amount_it_clears_nothing(self):
+        memo = self.credit_memo("CM-REF2")["ACCOUNTINGDOCUMENT"]
+        applied = self.statement(line("000001", "300.00", action="RCV",
+                                      reference="CM-REF2"))
+        self.assertEqual(applied["CLEARED"], [])
+        self.assertIn("357.00 EUR", applied["UNPROCESSED"][0]["REASON"])
+        self.assertEqual(self.payable(memo)["ClearingAccountingDocument"], "")
 
 
 if __name__ == "__main__":

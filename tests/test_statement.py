@@ -87,6 +87,7 @@ class TestACleanStatement(unittest.TestCase):
         only = self.statement["lines"][0]
         self.assertEqual(only["reference"], "SUP-9001")
         self.assertEqual(only["qualifier"], "009")
+        self.assertEqual(only["references"], ["SUP-9001"])
         self.assertEqual(only["amount"], Decimal("1190.00"))
         self.assertEqual(only["currency"], "EUR")
 

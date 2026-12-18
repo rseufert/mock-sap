@@ -229,6 +229,12 @@ def parse(body: bytes) -> dict:
         lines.append({
             "line": fields.get("LINLINEIT") or "%06d" % position,
             "reference": refs[0].get("BELNR", "") if refs else "",
+            # Every reference the line states, in the order it states them.
+            # One payment can settle several documents - an invoice and the
+            # credit memo netted against it (#242) - and a bank that names
+            # each in its own E1EDP02 has said so as plainly as it can.
+            "references": [ref.get("BELNR", "").strip() for ref in refs
+                           if ref.get("BELNR", "").strip()],
             "qualifier": refs[0].get("QUALF", "") if refs else "",
             "note_to_payee": " ".join(" ".join(note_lines).split()),
             "note_lines": note_lines,

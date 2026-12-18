@@ -127,9 +127,12 @@ def line(number, amount, reference=None, note=None, currency="EUR",
     parts = ['<E1IDPF1 SEGMENT="1"><LINLINEIT>%s</LINLINEIT>' % number]
     if action is not None:
         parts.append("<LINACTION>%s</LINACTION>" % action)
-    if reference is not None:
+    # A list is one E1EDP02 for each, as a payment settling an invoice and a
+    # credit memo names both (#242).
+    for each in ([] if reference is None else
+                 reference if isinstance(reference, (list, tuple)) else [reference]):
         parts.append('<E1EDP02 SEGMENT="1"><QUALF>009</QUALF><BELNR>%s</BELNR>'
-                     "</E1EDP02>" % reference)
+                     "</E1EDP02>" % each)
     if note is not None:
         chunks = [note[i:i + 70] for i in range(0, len(note), 70)] or [""]
         inner = "".join("<TXT%02d>%s</TXT%02d>" % (n, chunk, n)
