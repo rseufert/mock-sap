@@ -480,8 +480,8 @@ def _open_item(line: Dict[str, Any], posting: str) -> Dict[str, Any]:
     # more than the net date (#182).
     baseline = str(line.get("DueCalculationBaseDate") or posting)
     state["DueCalculationBaseDate"] = as_date(baseline).isoformat()
-    state["NetDueDate"] = net_due_date(baseline, terms,
-                                       line.get("NetPaymentDays"))
+    state["NetDueDate"] = (as_date(baseline).isoformat() if line.get("DueOnBaseline")
+                           else net_due_date(baseline, terms, line.get("NetPaymentDays")))
     state.update(cash_discounts(terms, line))
     return state
 
@@ -551,7 +551,9 @@ def post_supplier_invoice(ctx, invoice: Dict[str, Any]) -> Dict[str, Any]:
     expense and the input tax are credited back. Its amounts are stated
     positive, as on an invoice. It names no invoice it corrects, and SAP makes
     such a credit memo due on its baseline date, whatever terms it carries
-    (KBA 2873609 and 3683110): so no net days and no cash discount here.
+    (KBA 2873609 and 3683110). The terms are kept, on the document and its
+    open item, as SAP keeps them; the payment run does not go by them, so
+    only the due date is the baseline date.
     """
     supplier = str(invoice.get("supplier") or "")
     if not supplier:
@@ -594,10 +596,6 @@ def post_supplier_invoice(ctx, invoice: Dict[str, Any]) -> Dict[str, Any]:
         if not ok:
             raise SapError("NetPaymentDays is %s, which is not a whole number of days "
                            "from 0 to 999" % days, 400, target="NetPaymentDays")
-    if credit:
-        # Due on its baseline date, with no discount: see the docstring.
-        days = 0
-        discounts = {name: Decimal(0) for name in CASH_DISCOUNTS}
 
     # The payable is a credit to the supplier; the expense and the input tax
     # are the debits that balance it. Same shape as the entry a real invoice
@@ -610,6 +608,8 @@ def post_supplier_invoice(ctx, invoice: Dict[str, Any]) -> Dict[str, Any]:
         "DueCalculationBaseDate": baseline,
         "PaymentBlockingReason": str(invoice.get("payment_block") or ""),
         "NetPaymentDays": days,
+        # Due on its baseline date, its terms kept: see the docstring.
+        "DueOnBaseline": credit,
         "TransactionCurrency": currency,
         **discounts,
     }, {

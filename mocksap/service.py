@@ -1114,7 +1114,7 @@ def _post_supplier_invoice(ctx, et, payload):
     """
     invoice = _posting_fields(et, payload, _SUPPLIER_INVOICE)
     # SAP's flag: "X" a credit memo (#242), blank an invoice.
-    flag = str(invoice.get("credit_memo") or "").strip().upper()
+    flag = str(invoice.get("credit_memo") or "").upper()
     if flag not in ("", "X"):
         raise SapError("SupplierInvoiceIsCreditMemo is %s; it is X for a credit "
                        "memo or blank for an invoice" % invoice["credit_memo"],
