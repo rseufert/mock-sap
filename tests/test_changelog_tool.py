@@ -146,5 +146,72 @@ class TestTheCheckOnThatTable(unittest.TestCase):
         self.assertIn(self.tool.RAN_TODO, problems[0])
 
 
+class TestAReleaseThatFoldsEntries(unittest.TestCase):
+    """`changelog folded`: a release may rewrite or remove waiting entries.
+
+    0.24.0 had four fixes to things added since 0.23.0 - bugs no release
+    ever had - and folding each into the entry it corrects was an edit to a
+    waiting entry, which the check cannot tell from losing one. The label says
+    it was meant. It counts only where the same diff releases a version, so it
+    cannot be used to drop an entry from an ordinary pull request, and what it
+    let through is handed back to be printed.
+    """
+
+    BEFORE = ("# Changelog\n\n## [Unreleased]\n\n"
+              "## [0.1.0] - 2026-01-01\n\n### Fixed\n\n- Old.\n\n"
+              "[Unreleased]: https://example.invalid/compare/v0.1.0...HEAD\n"
+              "[0.1.0]: https://example.invalid/releases/tag/v0.1.0\n")
+    WAITED = {"1.added.md": "- **A thing can be done** ([#1]). It offers no discount.\n",
+              "2.fixed.md": "- **A thing keeps its discount** ([#1]).\n"}
+
+    def setUp(self):
+        self.tool = _tool()
+
+    def released(self, *entries):
+        """BEFORE with a 0.2.0 section holding `entries`."""
+        section = ("## [0.2.0] - 2026-02-01\n\n### Added\n\n%s\n\n"
+                   % "\n".join(entries))
+        return self.BEFORE.replace("## [0.1.0]", section + "## [0.1.0]")
+
+    def check(self, text, labels=(), waiting=None):
+        folded = []
+        problems = self.tool.check_against_base(
+            text, self.BEFORE, "HEAD", list(labels),
+            waiting={} if waiting is None else waiting,
+            waited=dict(self.WAITED), folded=folded)
+        return problems, folded
+
+    FOLDED = "- **A thing can be done** ([#1]). It keeps its discount."
+
+    def test_unlabelled_a_fold_is_still_an_entry_gone(self):
+        problems, folded = self.check(self.released(self.FOLDED))
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(all("is gone" in p for p in problems))
+        self.assertEqual(folded, [])
+
+    def test_labelled_the_release_passes_and_names_what_it_folded(self):
+        problems, folded = self.check(self.released(self.FOLDED),
+                                      labels=[self.tool.FOLD_LABEL])
+        self.assertEqual(problems, [])
+        self.assertEqual(len(folded), 2, folded)
+        self.assertTrue(any("no discount" in entry for entry in folded))
+
+    def test_the_label_does_nothing_without_a_release(self):
+        """An ordinary pull request that drops an entry is still refused,
+        and told why the label it carries did not help."""
+        problems, folded = self.check(self.BEFORE, labels=[self.tool.FOLD_LABEL],
+                                      waiting={"1.added.md": self.WAITED["1.added.md"]})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("is gone", problems[0])
+        self.assertIn("releases a version", problems[0])
+        self.assertEqual(folded, [])
+
+    def test_a_release_that_folds_nothing_lists_nothing(self):
+        problems, folded = self.check(
+            self.released(*(body.strip() for body in self.WAITED.values())),
+            labels=[self.tool.FOLD_LABEL])
+        self.assertEqual((problems, folded), ([], []))
+
+
 if __name__ == "__main__":
     unittest.main()
