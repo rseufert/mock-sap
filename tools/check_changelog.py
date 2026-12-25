@@ -32,6 +32,12 @@ Nothing can prove a resolution kept the right prose. What *can* be checked:
    pure refactor - carries the `no changelog` label, which lifts this rule and
    leaves the other two standing.
 
+A release may also fold a waiting entry into another - a fix to something
+added since the last release describes a bug no release had - which (2) would
+read as losing it. The release pull request carries the `changelog folded`
+label for that, and the entries it folded are printed. The label counts only
+in a diff that releases a version.
+
 (2) and (3) need something to compare against, so they run only when `--base`
 names a revision this checkout has; CI passes the pull request's base. Run it
 directly with no arguments and you get the structural checks.
@@ -66,6 +72,14 @@ PYPROJECT = "pyproject.toml"
 PACKAGE = "mocksap/"
 FRAGMENTS = "changelog.d"
 ESCAPE_HATCH = "no changelog"
+
+# The one other label the check reads. A release can fold an entry into
+# another before it ships: a fix to something added since the last release
+# describes a bug no release had, and belongs in the entry it corrects. That
+# is an edit to a waiting entry, which (2) cannot tell from losing one, so the
+# release pull request says so with this label. It counts only in a diff that
+# assembles a new released section, and what it let through is printed.
+FOLD_LABEL = "changelog folded"
 
 # The headings a release section carries, in the order Keep a Changelog puts
 # them and the order every released section here is already written in.
@@ -309,10 +323,19 @@ def check_structure(text: str, pyproject: str):
 
 def check_against_base(text: str, before: str, base: str, labels=(),
                        waiting: Dict[str, str] = None,
-                       waited: Dict[str, str] = None):
+                       waited: Dict[str, str] = None,
+                       folded: List[str] = None):
+    """What this change does that the changelog's history does not allow.
+
+    `folded`, when given, receives each waiting entry that a release labelled
+    `FOLD_LABEL` rewrote or removed, so the caller can print them.
+    """
     problems = []
     now = {v: body for v, _, body in sections(text)}
     then = sections(before)
+    # The versions this change releases: a section that is new since `base`.
+    moved = [v for v in now if v != "Unreleased"
+             and v not in {x for x, _, _ in then}]
     waiting = {} if waiting is None else waiting
     waited = {} if waited is None else waited
 
@@ -341,16 +364,24 @@ def check_against_base(text: str, before: str, base: str, labels=(),
     was_waiting = list(bullets(dict((v, b) for v, _, b in then).get("Unreleased", "")))
     for body in waited.values():
         was_waiting.extend(bullets(body))
-    for entry in was_waiting:
-        if entry not in everywhere:
-            problems.append("an entry waiting for a release is gone: %s"
-                            % _short(entry))
+    lost = [entry for entry in was_waiting if entry not in everywhere]
+    if lost and FOLD_LABEL in labels and moved:
+        # A release folding entries, and saying so. Listed rather than
+        # silently passed, so the CI log is where to read what was folded.
+        if folded is not None:
+            folded.extend(_short(entry) for entry in lost)
+        lost = []
+    for entry in lost:
+        problems.append("an entry waiting for a release is gone: %s%s"
+                        % (_short(entry),
+                           " (`%s` counts only in a pull request that "
+                           "releases a version)" % FOLD_LABEL
+                           if FOLD_LABEL in labels else ""))
 
     package = _changed_in_package(base)
     if package and ESCAPE_HATCH not in labels:
         added = [name for name in waiting if name not in waited
                  or waiting[name] != waited[name]]
-        moved = [v for v in now if v != "Unreleased" and v not in {x for x, _, _ in then}]
         if not added and not moved:
             problems.append(
                 "%s changed without an entry in %s/:\n%s\n    Say what changed "
@@ -575,7 +606,7 @@ def merged_pull_request(subject: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base", default="", help="revision to compare against, e.g. origin/main")
-    parser.add_argument("--labels", default="", help="comma-separated pull request labels; `%s` lifts the entry rule" % ESCAPE_HATCH)
+    parser.add_argument("--labels", default="", help="comma-separated pull request labels; `%s` lifts the entry rule, and `%s` lets a release rewrite waiting entries" % (ESCAPE_HATCH, FOLD_LABEL))
     parser.add_argument("--release", metavar="X.Y.Z", default="",
                         help="assemble %s/ into a dated section and delete it"
                              % FRAGMENTS)
@@ -597,6 +628,7 @@ def main() -> int:
     problems = check_fragments(waiting) + check_structure(text, _read(PYPROJECT))
 
     compared = ""
+    folded: List[str] = []
     if args.base:
         compared = _resolve(args.base)
         if not compared:
@@ -604,7 +636,13 @@ def main() -> int:
         else:
             problems += check_against_base(
                 text, _read(CHANGELOG, compared), compared, labels,
-                waiting=waiting, waited=fragments(compared))
+                waiting=waiting, waited=fragments(compared), folded=folded)
+
+    if folded:
+        print("folded into the release, as the `%s` label says:" % FOLD_LABEL)
+        for entry in folded:
+            print("  - %s" % entry)
+        print()
 
     if problems:
         print("the changelog needs attention:\n")
@@ -615,7 +653,9 @@ def main() -> int:
 
     print("The changelog is well formed, agrees with pyproject.toml%s; %d entr%s "
           "waiting in %s/."
-          % (", and has lost nothing since %s" % args.base if compared else "",
+          % (", and has lost nothing since %s%s"
+             % (args.base, " but what it folded" if folded else "")
+             if compared else "",
              len(waiting), "y is" if len(waiting) == 1 else "ies are", FRAGMENTS))
     return 0
 
