@@ -48,6 +48,20 @@ those answered as though it had worked. Each is now refused, by name.
   it posted a delivery item of 0.000.
 - **Generating an `INVOIC` bills an order once** ([#228]), and a billing
   document's tax is the sum of its items', so some move by a cent.
+- **A refused BAPI answers an `E` row in `RETURN`, not HTTP `400`** ([#225]),
+  and has written nothing. A client that checks the HTTP status sees `200`.
+- **A refused `DELVRY` delivers nothing** ([#224]), where one naming two
+  orders left the first delivered, **and a position named twice delivers
+  both** ([#226]), where it delivered the last quantity once.
+- **An inbound `INVOIC`'s payment terms are read differently** ([#215]). One
+  `E1EDK18` `QUALF` given twice with different values, or a discount below 0
+  or above 100 percent, posted and is now `51`. With only discount days, the
+  invoice is due after the longer of them, so 30 days and 14 is due in 30,
+  where it was 14. `TAGE` `0030` was refused and now posts as 30.
+- **A change stamp that moved since the read is `412`** ([#250]), where it
+  was `400` "read-only".
+- **XML with a DTD is refused** ([#233]): `400`, a SOAP fault, or
+  `invalid_grant` for a SAML assertion.
 
 Netting a credit memo against an invoice in one payment, the rest of #242, is
 not in this release.
@@ -81,9 +95,9 @@ not in this release.
   the supplier's account (`DebitCreditCode` `S`) and credits the expense and the
   tax. It keeps the terms and cash discounts it was given, and is due on its
   baseline date, as SAP's payment run reads a credit memo that names no
-  invoice. A bank statement line that names only a
-  credit memo is reported, not paid against it. Netting a credit memo against
-  an invoice in one payment is still to come. **Stricter**: a `BSART` other
+  invoice. A bank statement line that names only a credit memo is reported,
+  not paid against it. Netting a credit memo against an invoice in one
+  payment is still to come. **Stricter**: a `BSART` other
   than `INVO` or `CRME` is now status `51`; it used to post as an invoice.
 
 ### Changed
