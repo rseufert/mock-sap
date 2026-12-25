@@ -208,6 +208,16 @@ saying why anyone should upgrade - no tool can write that, and the check fails
 while the placeholder is still there - and the version bump in
 `pyproject.toml`. Both belong in the same commit as the assembled section.
 
+**Folding an entry into another** is done in that commit too. A fix to
+something added since the last release describes a bug no release had, so it
+belongs in the entry it corrects, and the released section should say only
+what a user of the last release will see. The changelog check reads any edit to
+a waiting entry as losing it, so label the release pull request
+`changelog folded`: the check then lets the release rewrite or remove waiting
+entries and prints each one it folded. The label counts only in a pull request
+that assembles a release section. Add it before you push, because a run reads
+the labels the pull request had when that run started.
+
 Verify the release by installing the exact version into a clean environment:
 
 ```bash
