@@ -267,10 +267,12 @@ def _so_create(ctx, params):
             ret("S", "Test run: no document was created", "V1", "312")]}
 
     order = {
-        "SalesOrderType": str(field(header, "DOC_TYPE", "OR")) or "OR",
-        "SalesOrganization": str(field(header, "SALES_ORG", "1710")) or "1710",
-        "DistributionChannel": str(field(header, "DISTR_CHAN", "10")) or "10",
-        "OrganizationDivision": str(field(header, "DIVISION", "00")) or "00",
+        # A field sent as nothing but spaces is not sent, and takes the
+        # default as an empty one does (#265).
+        "SalesOrderType": str(field(header, "DOC_TYPE", "OR")).strip() or "OR",
+        "SalesOrganization": str(field(header, "SALES_ORG", "1710")).strip() or "1710",
+        "DistributionChannel": str(field(header, "DISTR_CHAN", "10")).strip() or "10",
+        "OrganizationDivision": str(field(header, "DIVISION", "00")).strip() or "00",
         "SoldToParty": sold_to,
         "PurchaseOrderByCustomer": str(field(header, "PURCH_NO_C", "")),
         "TransactionCurrency": str(field(header, "CURRENCY", "EUR")) or "EUR",
@@ -923,6 +925,14 @@ def _so_change(ctx, params):
         for sap_name, our_name in _HEADER_FIELDS.items():
             if our_name and _flagged(header_x, sap_name):
                 values[our_name] = field(header, sap_name, "")
+                if our_name in so.required and not str(values[our_name]).strip():
+                    # An order cannot be left without what it had to be
+                    # created with, by this route any more than by OData's
+                    # PATCH (#265). Refused before anything is written.
+                    return {"RETURN": [ret(
+                        "E", "%s may not be empty: an order needs its %s"
+                             % (sap_name, our_name), "00", "055",
+                        v1=sap_name, parameter="ORDER_HEADER_IN", fld=sap_name)]}
                 if sap_name in _HEADER_DATES:
                     try:
                         values[our_name] = _date_in(values[our_name])

@@ -279,8 +279,13 @@ The document number comes from a number range, items are numbered `000010`, `000
 and unset fields come back as ABAP initial values (`""`, `0.000`) rather than `null`.
 An order has to name its `SalesOrderType`, its sales area (`SalesOrganization`,
 `DistributionChannel`, `OrganizationDivision`) and its `SoldToParty`; one that
-leaves any of them out or empty is `400`, naming them
-([#245](https://github.com/rseufert/mock-sap/issues/245)). SAP's order entry
+leaves any of them out, empty or nothing but spaces is `400`, naming them
+([#245](https://github.com/rseufert/mock-sap/issues/245)). An update may not
+take them away either: a `PATCH` that sends one of them blank is `400`, and so
+is a `PUT` that leaves one out, since a `PUT` replaces the whole order.
+`BAPI_SALESORDER_CHANGE` refuses a flagged `DOC_TYPE`, `SALES_ORG`,
+`DISTR_CHAN` or `DIVISION` sent blank in the same way, with an `E` row naming
+the field ([#265](https://github.com/rseufert/mock-sap/issues/265)). SAP's order entry
 cannot create a document without them, but no source was found listing what
 `API_SALES_ORDER_SRV` itself requires, so this is that rule and no more.
 Run with `--no-csrf` to switch the check off.

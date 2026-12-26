@@ -339,6 +339,35 @@ class TestABapiThatIsRefusedPartway(PostingCase):
         rows = self.refused("BAPI_SALESORDER_CHANGE", self.requested(order, "20271315"))
         self.assertEqual(rows[0]["FIELD"], "REQ_DATE_H")
 
+    def test_a_change_may_not_leave_the_order_without_its_type_or_sales_area(self):
+        """#265: blanking DOC_TYPE or SALES_ORG was saved, as OData's PATCH was."""
+        order = self.an_order()
+        before = self.order(order)
+        for sap_name in ("DOC_TYPE", "SALES_ORG", "DISTR_CHAN", "DIVISION"):
+            for value in ("", "  "):
+                with self.subTest(field=sap_name, value=value):
+                    rows = self.refused("BAPI_SALESORDER_CHANGE", {
+                        "SALESDOCUMENT": order,
+                        "ORDER_HEADER_IN": {sap_name: value, "PURCH_NO_C": "CHANGED"},
+                        "ORDER_HEADER_INX": {"UPDATEFLAG": "U", sap_name: "X",
+                                             "PURCH_NO_C": "X"}})
+                    self.assertEqual(rows[0]["FIELD"], sap_name)
+                    self.assertEqual(self.order(order), before)
+
+    def test_a_header_of_spaces_takes_the_default_as_an_empty_one_does(self):
+        """#265: spaces were stored as the order's type and sales area."""
+        answer = self.rfc("BAPI_SALESORDER_CREATEFROMDAT2", {
+            "ORDER_HEADER_IN": {"DOC_TYPE": "  ", "SALES_ORG": " ",
+                                "DISTR_CHAN": "  ", "DIVISION": "  "},
+            "ORDER_PARTNERS": [{"PARTN_ROLE": "AG", "PARTN_NUMB": "1000001"}],
+            "ORDER_ITEMS_IN": [{"MATERIAL": "TG11", "REQ_QTY": "1"}]})
+        self.assertTrue(answer["SALESDOCUMENT"], answer)
+        order = self.order(answer["SALESDOCUMENT"])
+        self.assertEqual(
+            [order[name] for name in ("SalesOrderType", "SalesOrganization",
+                                      "DistributionChannel", "OrganizationDivision")],
+            ["OR", "1710", "10", "00"])
+
     def requested(self, order, date):
         return {"SALESDOCUMENT": order, "ORDER_HEADER_IN": {"REQ_DATE_H": date},
                 "ORDER_HEADER_INX": {"UPDATEFLAG": "U", "REQ_DATE_H": "X"}}

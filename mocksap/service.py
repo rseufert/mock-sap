@@ -472,6 +472,7 @@ def _dispatch(ctx, svc, rest, method, opts, headers, body, xml) -> Response:
             payload = _json_body(body)
             check_writable(et, payload, creating=False,
                            existing=store.get(ctx.conn, et, keys))
+            _check_required(et, payload, "replace" if method == "PUT" else "merge")
             store.update(ctx.conn, et, keys, payload, merge=(method != "PUT"), user=ctx.user)
             warnings = sap_messages.after_write(ctx.conn, et, keys)
             etag = etag_for(et, store.get(ctx.conn, et, keys))
@@ -978,6 +979,40 @@ def _write_link(ctx, et: EntityType, row, nav, target: EntityType, other,
     store.update(ctx.conn, subject_type, keys, values, merge=True, user=ctx.user)
 
 
+def _blank(value: Any) -> bool:
+    """Nothing, or a string of nothing but spaces: no value an order can rest on."""
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _check_required(et: EntityType, payload: Any, write: str) -> None:
+    """Refuse a write that leaves an entity without a property it requires.
+
+    `write` is "create", "replace" (a PUT) or "merge" (a PATCH or MERGE). A
+    create and a PUT store the payload as the entity entire, since a property
+    a PUT leaves out is reset to empty, so every required property must be in
+    it and not blank. A merge changes only what it sends, so only a required
+    property it sends blank is refused (#265). Blank is empty after `strip()`:
+    a sold-to party of spaces is no sold-to party (#245).
+    """
+    if not et.required or not isinstance(payload, dict):
+        return
+    # A property that does not exist is the first thing wrong with a payload,
+    # and the insert or update says so by name; ask it first.
+    store.split_payload(et, payload)
+    if write == "merge":
+        missing = [name for name in et.required
+                   if name in payload and _blank(payload[name])]
+    else:
+        missing = [name for name in et.required if _blank(payload.get(name))]
+    if not missing:
+        return
+    raise SapError("%s needs %s %s" % (et.name, ", ".join(missing), {
+        "create": "to be created",
+        "replace": "in a PUT, which replaces the whole entity",
+        "merge": "and an update may not leave it empty",
+    }[write]), 400, target=missing[0])
+
+
 def _json_body(body: bytes) -> dict:
     if not body:
         raise SapError("A request body is required", 400)
@@ -1182,14 +1217,7 @@ def _create(ctx, svc, et, set_name, opts, body, parent_keys=None) -> Response:
     # Before anything is written, and including the children of a deep
     # insert: a payload refused halfway is a payload that half happened.
     check_writable(et, payload, creating=True)
-    if et.required:
-        # A property that does not exist is the first thing wrong with a
-        # payload, and the insert says so by name; ask it first.
-        store.split_payload(et, payload)
-    missing = [name for name in et.required if payload.get(name) in (None, "")]
-    if missing:
-        raise SapError("%s needs %s to be created" % (et.name, ", ".join(missing)),
-                       400, target=missing[0])
+    _check_required(et, payload, "create")
     if et.name == "A_SupplierInvoice" and not parent_keys:
         keys = _post_supplier_invoice(ctx, et, payload)
     elif et.name == "A_MaterialDocumentHeader" and not parent_keys:

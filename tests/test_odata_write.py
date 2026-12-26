@@ -75,7 +75,7 @@ class TestWrite(MockServerCase):
         headers = self.csrf_token()
         _, _, before = self.get(SRV + "/A_SalesOrder/$count")
         for name in order:
-            for value in (None, ""):
+            for value in (None, "", "   "):
                 with self.subTest(name=name, value=value):
                     body = dict(order)
                     if value is None:
@@ -96,6 +96,40 @@ class TestWrite(MockServerCase):
         status, _, answer = self.request("POST", SRV + "/A_SalesOrder", body=order,
                                          headers=headers)
         self.assertEqual(status, 201, answer)
+
+    def test_an_update_may_not_leave_a_sales_order_without_them(self):
+        """#265: a PATCH could blank the sold-to party a create must name."""
+        order = {"SalesOrderType": "OR", "SalesOrganization": "1710",
+                 "DistributionChannel": "10", "OrganizationDivision": "00",
+                 "SoldToParty": "1000001"}
+        headers = dict(self.csrf_token(), **{"If-Match": "*"})
+        status, _, created = self.request("POST", SRV + "/A_SalesOrder", body=order,
+                                          headers=headers)
+        self.assertEqual(status, 201, created)
+        path = SRV + "/A_SalesOrder('%s')" % created["d"]["SalesOrder"]
+
+        def stored():
+            body = self.get(path + "?$format=json")[2]["d"]
+            return {name: body[name] for name in order}
+
+        for name in order:
+            for method, body in (("PATCH", {name: ""}), ("PATCH", {name: "  "}),
+                                 ("MERGE", {name: ""}),
+                                 ("PUT", dict(order, **{name: ""})),
+                                 ("PUT", {k: v for k, v in order.items() if k != name})):
+                with self.subTest(name=name, method=method, body=body):
+                    status, _, answer = self.request(method, path, body=body,
+                                                     headers=headers)
+                    self.assertEqual(status, 400, answer)
+                    self.assertIn(name, answer["error"]["message"]["value"])
+                    self.assertEqual(stored(), order)
+        status, _, answer = self.request("PATCH", path, headers=headers,
+                                         body={"PurchaseOrderByCustomer": "PO-265"})
+        self.assertEqual(status, 204, answer)
+        status, _, answer = self.request("PUT", path, headers=headers,
+                                         body=dict(order, SoldToParty="1000002"))
+        self.assertEqual(status, 204, answer)
+        self.assertEqual(stored()["SoldToParty"], "1000002")
 
     def test_a_read_only_property_cannot_be_written(self):
         """`$metadata` says `sap:creatable="false"`; the mock now means it (#97).
