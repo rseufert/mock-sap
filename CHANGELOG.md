@@ -13,7 +13,7 @@ Entries waiting for a release are one file each in
 cannot conflict. `tools/check_changelog.py --release X.Y.Z` assembles them
 into a dated section here.
 
-## [0.24.0] - 2026-12-25
+## [0.24.0] - 2026-12-26
 
 | Consumer | How it takes a release | Run against this release |
 | --- | --- | --- |
