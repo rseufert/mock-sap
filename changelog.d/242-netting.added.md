@@ -9,4 +9,5 @@
   (`RET`) reopens both. Money arriving (`RCV`) that quotes a credit memo for
   its exact amount is the supplier paying it back, and clears it. A statement
   line now keeps every `E1EDP02` reference it carries, where it kept only the
-  first.
+  first; only netting reads past the first. A `REMADV` for a netted payment
+  lists the credit memo as a row without the minus, taken off the total.

@@ -1143,7 +1143,13 @@ item. A line that names only credit memos is still refused: a payment does not
 pay money the supplier owes us. When the net payment comes back (`RET`), every
 item it cleared is open again, the credit memo as the debit it was. And money
 arriving (`RCV`) that quotes a credit memo for its exact amount is the supplier
-paying it back: it clears the credit memo, with the bank debited.
+paying it back: it clears the credit memo, with the bank debited. That refund
+coming back is not read: a `RET` finds only cleared invoices.
+
+Only netting reads every `E1EDP02` on a line. Any other line is read by its
+first, as before, so a debit for one invoice that names a second as well pays
+the first; paying two invoices in one line is
+[#271](https://github.com/rseufert/mock-sap/issues/271).
 
 **Everything else is left alone and listed.** A line that matches nothing, or
 matches a reference but not the amount, clears nothing and says why, naming both
@@ -1254,7 +1260,10 @@ deliberately short: it carries what the mock knows and nothing else, so there
 is no bank account on it — that is not in this mock's data, and inventing one
 would be output nothing wrote. The advice is dated by the payment's own posting
 date, so it cannot claim a settlement that has not happened, and a document
-that settled nothing is refused rather than advised.
+that settled nothing is refused rather than advised. A credit memo netted in
+the payment ([#242](https://github.com/rseufert/mock-sap/issues/242)) is a row
+of its own, written without the minus, because it is money towards the payer
+and is taken off: the rows still add up to what left the account.
 
 Two checks on the statement itself, reported separately because they are
 different failures:

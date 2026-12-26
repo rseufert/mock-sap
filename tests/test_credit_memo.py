@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import unittest
 
+import xml.etree.ElementTree as ET
+
 from support import finsta, line
 from test_supplier_invoice import CUBE, SRV, SupplierInvoiceCase, invoic
 
@@ -188,6 +190,22 @@ class NettedAgainstAnInvoice(StatementCase):
                             if row["AccountingDocumentItemType"] == "K"),
                         "the payment's own supplier lines are not left open")
 
+    def test_the_advice_of_a_netted_payment_takes_the_memo_off(self):
+        """Review of #267: the memo's 357 was added, and the advice was 409."""
+        applied = self.statement(line("000001", "833.00-", reference=self.both))
+        [payment] = {row["CLEARINGDOCUMENT"] for row in applied["CLEARED"]}
+        status, _, out = self.request(
+            "POST", "/sap/bc/idoc/generate",
+            body={"mestyp": "REMADV", "ClearingAccountingDocument": payment},
+            headers=self.csrf_token())
+        self.assertEqual(status, 201, out)
+        self.assertEqual(out["total"], "833.00")
+        root = ET.fromstring(out["xml"])
+        rows = {r.find("E1EDP02/BELNR").text: r.find("E1IDPU5/MOABETR").text
+                for r in root.findall(".//E1IDPU1")}
+        self.assertEqual(rows, {self.inv_ref: "1190.00-", self.memo_ref: "357.00"})
+        self.assertEqual(root.find("./IDOC/E1IDKU1/E1IDPU5/MOABETR").text, "833.00-")
+
     def test_a_note_naming_both_does_the_same(self):
         applied = self.statement(line("000001", "833.00-",
                                       note="Invoice %s less credit memo %s" % tuple(self.both)))
@@ -245,6 +263,19 @@ class NettedAgainstAnInvoice(StatementCase):
         applied = self.statement(line("000001", "833.00-",
                                       reference=self.both))
         self.assertEqual(len(applied["CLEARED"]), 2, applied)
+
+
+class TwoReferencesAndNoMemo(StatementCase):
+    """Review of #267: outside netting a line is read by its first reference,
+    as it was before #242, so naming a second invoice clears the first."""
+
+    def test_the_first_reference_is_the_one_paid(self):
+        first = self.send(invoic(reference="TWO-1"))["APPLIED"][0]["ACCOUNTINGDOCUMENT"]
+        second = self.send(invoic(reference="TWO-2"))["APPLIED"][0]["ACCOUNTINGDOCUMENT"]
+        applied = self.statement(line("000001", "1190.00-", reference=["TWO-1", "TWO-2"]))
+        self.assertEqual(applied["UNPROCESSED"], [], applied)
+        self.assertEqual([row["ACCOUNTINGDOCUMENT"] for row in applied["CLEARED"]], [first])
+        self.assertEqual(self.payable(second)["ClearingAccountingDocument"], "")
 
 
 class RefundedBySupplier(StatementCase):

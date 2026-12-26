@@ -293,8 +293,14 @@ def _claimed_by(item: dict) -> str:
     return (item.get("PaymentRunID") or "").strip()
 
 
-def _quoted_by(conn, line: dict, candidates: List[dict]) -> List[tuple]:
+def _quoted_by(conn, line: dict, candidates: List[dict],
+               every: bool = False) -> List[tuple]:
     """The candidates this line names, each with the reference it named.
+
+    Of the references a line states, only its first is read, as it always
+    was, unless `every`: netting reads them all, because only there does a
+    line settle more than one item (#242). Reading them all everywhere made
+    a line naming two invoices for the amount of the first clear neither.
 
     A structured reference ends the question.  `INV-1` is a substring of
     `INV-10`, so a note naming the invoice that was paid also named a
@@ -313,6 +319,8 @@ def _quoted_by(conn, line: dict, candidates: List[dict]) -> List[tuple]:
              ((item, _invoice_reference(conn, item)) for item in candidates)
              if reference.strip()]
     stated = references_in(line)
+    if not every:
+        stated = stated[:1]
     if stated:
         return [(item, reference) for item, reference in named
                 if reference in stated]
@@ -486,7 +494,7 @@ def _match_netting(conn, line: dict, candidates: List[dict],
     None for a line that quotes no credit memo, or nothing but credit memos.
     Those are `_match`'s, and their sentences are there.
     """
-    quoted = _quoted_by(conn, line, candidates)
+    quoted = _quoted_by(conn, line, candidates, every=True)
     memos = [item for item, _ in quoted if _credit_memo(item)]
     if not memos or len(memos) == len(quoted):
         return None
@@ -1176,7 +1184,11 @@ def settlement_of(ctx, document: str) -> dict:
     rows, total = [], Decimal("0")
     for item in settled:
         paid = lines.get(item["ClearingItem"])
-        amount = money.of((paid or item)["AmountInTransactionCurrency"])
+        # What the payment moved for it, with its side: an invoice it paid is
+        # a debit on the payment's supplier line, and a credit memo netted
+        # against it a credit, taken off (#242). Without a line of its own
+        # the item's side is the other way round: an invoice is a credit.
+        amount = _signed(paid) if paid else -_signed(item)
         total += amount
         rows.append({
             "invoice": item["AccountingDocument"],
