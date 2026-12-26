@@ -308,6 +308,30 @@ class RefundedBySupplier(StatementCase):
         self.assertIn("a refund the supplier paid us, not a payment to advise",
                       json.dumps(out))
 
+    def test_a_refund_beside_a_payment_is_posted_apart_from_it(self):
+        """#274: one document, with the net of both as its bank row."""
+        for memo_amount, net, tag in (("357.00", "300.00", "MIX1"),
+                                      ("2380.00", "2000.00", "MIX2")):
+            with self.subTest(memo=memo_amount):
+                tax = "%.2f" % (float(memo_amount) - float(net))
+                self.send(invoic(reference="CM-" + tag, bsart="CRME", gross=memo_amount,
+                                 net=net, tax=tax))
+                self.send(invoic(reference="INV-" + tag))
+                applied = self.statement(
+                    line("000001", "1190.00-", reference="INV-" + tag),
+                    line("000002", memo_amount, action="RCV", reference="CM-" + tag))
+                self.assertEqual(applied["UNPROCESSED"], [], applied)
+                documents = {row["REFERENCE"]: row["CLEARINGDOCUMENT"]
+                             for row in applied["CLEARED"]}
+                self.assertNotEqual(documents["INV-" + tag], documents["CM-" + tag])
+                status, _, out = self.request(
+                    "POST", "/sap/bc/idoc/generate",
+                    body={"mestyp": "REMADV",
+                          "ClearingAccountingDocument": documents["INV-" + tag]},
+                    headers=self.csrf_token())
+                self.assertEqual((status, out.get("total"), out.get("invoices")),
+                                 (201, "1190.00", ["INV-" + tag]), out)
+
     def test_for_another_amount_it_clears_nothing(self):
         memo = self.credit_memo("CM-REF2")["ACCOUNTINGDOCUMENT"]
         applied = self.statement(line("000001", "300.00", action="RCV",
