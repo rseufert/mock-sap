@@ -1392,7 +1392,8 @@ def apply_statement(ctx, body: bytes, docnum: str = "") -> dict:
                         settling.append({"seq": seq, "line": line,
                                          "item": refund["item"],
                                          "reference": refund["reference"],
-                                         "pays": _owed(refund["item"])})
+                                         "pays": _owed(refund["item"]),
+                                         "refund": True})
                         continue
                 if not matched["items"]:
                     unprocessed.append((seq, {"LINE": line["line"],
@@ -1418,10 +1419,14 @@ def apply_statement(ctx, body: bytes, docnum: str = "") -> dict:
     # What we paid and what we were paid are posted separately however the
     # parties are numbered: one document cannot be both a payment and a
     # receipt, and `_payee_of` labels the party so the two never share a key.
+    # A supplier's refund is posted apart from our payments to them, too
+    # (#274): in one document the bank row was the net of both, and the
+    # advice of the payment told the supplier we had netted their refund.
     for post, lines in ((_pay, settling), (_collect, receiving)):
         by_payee: Dict[tuple, List[dict]] = {}
         for item in lines:
-            by_payee.setdefault(_payee_of(item["item"]), []).append(item)
+            by_payee.setdefault((_payee_of(item["item"]), bool(item.get("refund"))),
+                                []).append(item)
         for group in by_payee.values():
             for paid in post(ctx, group, posting, statement):
                 settled = paid["settling"]
