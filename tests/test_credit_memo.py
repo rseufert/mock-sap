@@ -8,6 +8,7 @@ memo that names no invoice is, whatever its terms (KBA 2873609, 3683110).
 """
 from __future__ import annotations
 
+import json
 import unittest
 
 import xml.etree.ElementTree as ET
@@ -291,6 +292,21 @@ class RefundedBySupplier(StatementCase):
                           for r in rows if r["GLAccount"] == "0000113100"],
                          [("S", "357.000")])
         self.assertNotEqual(self.payable(memo)["ClearingAccountingDocument"], "")
+
+    def test_a_refund_is_not_advised_and_says_why(self):
+        """#272: it was 409, "credits the bank 357.00 but settles 357.00"."""
+        self.credit_memo("CM-REF3")
+        applied = self.statement(line("000001", "357.00", action="RCV",
+                                      reference="CM-REF3"))
+        [row] = applied["CLEARED"]
+        status, _, out = self.request(
+            "POST", "/sap/bc/idoc/generate",
+            body={"mestyp": "REMADV",
+                  "ClearingAccountingDocument": row["CLEARINGDOCUMENT"]},
+            headers=self.csrf_token())
+        self.assertEqual(status, 400, out)
+        self.assertIn("a refund the supplier paid us, not a payment to advise",
+                      json.dumps(out))
 
     def test_for_another_amount_it_clears_nothing(self):
         memo = self.credit_memo("CM-REF2")["ACCOUNTINGDOCUMENT"]
