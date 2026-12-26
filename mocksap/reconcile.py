@@ -147,12 +147,16 @@ def references_in(line: dict) -> List[str]:
     here so there is one place to read it.  It used to live only in this
     docstring: the function had no callers and the matching path searched the
     note even when the reference was there and disagreed (#86).
+
+    A line can state several, one `E1EDP02` each: one payment can settle an
+    invoice and the credit memo netted against it (#242).
     """
-    found = []
-    reference = (line.get("reference") or "").strip()
-    if reference:
-        found.append(reference)
-    return found
+    stated = line.get("references")
+    if stated is None:
+        # A line built before #242 read only the first E1EDP02.
+        reference = (line.get("reference") or "").strip()
+        stated = [reference] if reference else []
+    return list(stated)
 
 
 def _open_items(conn, item_type: str = SUPPLIER_LINE) -> List[dict]:
@@ -169,6 +173,20 @@ def _credit_memo(item: dict) -> bool:
     account, which `post_supplier_invoice` posts for one (#242)."""
     return (item.get("AccountingDocumentItemType") == SUPPLIER_LINE
             and item.get("DebitCreditCode") == "S")
+
+
+def _owed(item: dict) -> Decimal:
+    """What paying this supplier item moves: an invoice's amount, and a credit
+    memo's taken off it, since that is money the supplier owes us (#242).
+    At the currency's two places, which is how a statement line states one."""
+    amount = money.at(abs(money.of(item["AmountInTransactionCurrency"])))
+    return -amount if _credit_memo(item) else amount
+
+
+def _signed(item: dict) -> Decimal:
+    """The item's amount with its side: a debit (`S`) positive, a credit negative."""
+    amount = abs(money.of(item["AmountInTransactionCurrency"]))
+    return amount if item.get("DebitCreditCode") == "S" else -amount
 
 
 def _cleared_items(conn, item_type: str = SUPPLIER_LINE) -> List[dict]:
@@ -275,8 +293,14 @@ def _claimed_by(item: dict) -> str:
     return (item.get("PaymentRunID") or "").strip()
 
 
-def _quoted_by(conn, line: dict, candidates: List[dict]) -> List[tuple]:
+def _quoted_by(conn, line: dict, candidates: List[dict],
+               every: bool = False) -> List[tuple]:
     """The candidates this line names, each with the reference it named.
+
+    Of the references a line states, only its first is read, as it always
+    was, unless `every`: netting reads them all, because only there does a
+    line settle more than one item (#242). Reading them all everywhere made
+    a line naming two invoices for the amount of the first clear neither.
 
     A structured reference ends the question.  `INV-1` is a substring of
     `INV-10`, so a note naming the invoice that was paid also named a
@@ -295,6 +319,8 @@ def _quoted_by(conn, line: dict, candidates: List[dict]) -> List[tuple]:
              ((item, _invoice_reference(conn, item)) for item in candidates)
              if reference.strip()]
     stated = references_in(line)
+    if not every:
+        stated = stated[:1]
     if stated:
         return [(item, reference) for item, reference in named
                 if reference in stated]
@@ -417,6 +443,86 @@ def _match(conn, line: dict, candidates: List[dict]) -> Dict[str, Any]:
             "this line's reference is %s, but the line is for %s"
             % (_in_words(["%s for %s" % (_named(item), _item_price(item))
                           for item, _ in quoted]),
+               _priced(amount, paid_in))}
+
+
+def _listed(item: dict) -> str:
+    """One quoted item and its amount, saying which a credit memo is."""
+    return "%s%s for %s" % ("credit memo " if _credit_memo(item) else "",
+                            _named(item), _item_price(item))
+
+
+def _netted(same: List[tuple], wanted: Decimal,
+            together: bool = False) -> List[List[tuple]]:
+    """Every reading of a line as invoices less credit memos (#242).
+
+    A reading is a set of the quoted supplier items of one party that comes to
+    exactly `wanted` once each credit memo is taken off. It has an invoice in
+    it, since a line naming only credit memos pays nothing, and a credit memo
+    too unless it is one invoice alone, which is how `_match` reads a line.
+    `together` keeps only sets one clearing document cleared, which is what a
+    returned payment can give back.
+    """
+    found = []
+    for mask in range(1, 1 << len(same)):
+        chosen = [same[n] for n in range(len(same)) if mask >> n & 1]
+        memos = [item for item, _ in chosen if _credit_memo(item)]
+        if len(chosen) == len(memos) or (not memos and len(chosen) > 1):
+            continue
+        if len({_party_of(item) for item, _ in chosen}) > 1:
+            continue
+        if together and len({item["ClearingAccountingDocument"]
+                             for item, _ in chosen}) > 1:
+            continue
+        if sum((_owed(item) for item, _ in chosen), Decimal("0")) == wanted:
+            found.append(chosen)
+    return found
+
+
+def _match_netting(conn, line: dict, candidates: List[dict],
+                   together: bool = False) -> Optional[Dict[str, Any]]:
+    """The invoices and credit memos one payment settles, or why none (#242).
+
+    A payment run pays a supplier what it owes them, which is their invoices
+    less their credit memos: one transfer for the difference settles both,
+    and the bank names each document it covers. So a line that quotes a
+    credit memo is read as a *set*, the way a receipt is (#178): the quoted
+    items of one supplier whose invoices less credit memos come to exactly
+    what left the account. One set or nothing. Two that fit are no answer,
+    and the reason names both.
+
+    None for a line that quotes no credit memo, or nothing but credit memos.
+    Those are `_match`'s, and their sentences are there.
+    """
+    quoted = _quoted_by(conn, line, candidates, every=True)
+    memos = [item for item, _ in quoted if _credit_memo(item)]
+    if not memos or len(memos) == len(quoted):
+        return None
+    amount = line.get("amount")
+    paid_in = (line.get("currency") or "").strip().upper()
+    same = [(item, reference) for item, reference in quoted
+            if _currency_of(item) == paid_in]
+    if amount is None or not paid_in or not same:
+        return {"items": [], "reason": _match(conn, line, candidates)["reason"]}
+    if len(same) > MOST_QUOTED:
+        return {"items": [], "reason":
+                "this line quotes %d open supplier items, and the sets of them "
+                "that could come to %s are not searched past %d"
+                % (len(same), _priced(amount, paid_in), MOST_QUOTED)}
+    readings = _netted(same, abs(money.of(amount)), together)
+    if len(readings) == 1:
+        return {"items": readings[0]}
+    if readings:
+        return {"items": [], "reason":
+                "this line is for %s, which is %s, and nothing on the line "
+                "says which was paid"
+                % (_priced(amount, paid_in),
+                   " or ".join(_in_words([_listed(item) for item, _ in reading])
+                               for reading in readings))}
+    return {"items": [], "reason":
+            "this line quotes %s, but is for %s, and no invoices less credit "
+            "memos among them come to it, so nothing is cleared"
+            % (_in_words([_listed(item) for item, _ in same]),
                _priced(amount, paid_in))}
 
 
@@ -789,7 +895,12 @@ def _payment_text(settling: List[dict]) -> str:
     need to: the supplier is on every line of the document.
     """
     if len(settling) == 1:
-        return "Payment of %s" % settling[0]["item"]["AccountingDocument"]
+        # A supplier paying back a credit memo is the one payment of a single
+        # item that moves money in (#242).
+        what = "Refund" if _credit_memo(settling[0]["item"]) else "Payment"
+        return "%s of %s" % (what, settling[0]["item"]["AccountingDocument"])
+    if any(_credit_memo(s["item"]) for s in settling):
+        return "Payment of %d items" % len(settling)
     return "Payment of %d invoices" % len(settling)
 
 
@@ -806,7 +917,12 @@ def _pay(ctx, settling: List[dict], posting: str, statement: str) -> List[dict]:
     ever be right while a payment settled exactly one invoice.
     """
     first = settling[0]["item"]
-    amounts = [abs(money.of(s["line"].get("amount"))) for s in settling]
+    # What each item moves, which is the line's amount for a line settling one
+    # invoice. A line settling several says per item (#242): an invoice's own
+    # amount, and a credit memo's taken off it, so the supplier's line for the
+    # memo is a credit and the bank pays the difference.
+    amounts = [s["pays"] if "pays" in s
+               else abs(money.of(s["line"].get("amount"))) for s in settling]
     total = sum(amounts, Decimal("0"))
     # the payables go away, the bank account pays for all of them at once
     lines = [{"Supplier": s["item"].get("Supplier") or "",
@@ -959,8 +1075,8 @@ def _unearned(settled: dict, document: str, index: str, posting: str,
 # customer's, by the side of the item being reopened: the party's field, the
 # document type, which way the bank moves, and what the party's line says.
 _REVERSAL = {
-    SUPPLIER_LINE: ("Supplier", "ZP", 1, "Payment returned"),
-    CUSTOMER_LINE: ("Customer", "DZ", -1, "Receipt returned"),
+    SUPPLIER_LINE: ("Supplier", "ZP", "Payment returned"),
+    CUSTOMER_LINE: ("Customer", "DZ", "Receipt returned"),
 }
 
 
@@ -979,10 +1095,17 @@ def _reopen(ctx, item: dict, line: dict, posting: str) -> dict:
     back takes money out of the bank and puts what they owe back on theirs.
     The amount is the item's, not the line's: one returned transfer can have
     settled several invoices, and the line then carries the sum of them.
+
+    The party's line repeats the item's own side and the bank takes the other,
+    which is the item's posting again. That is what a supplier's invoice and a
+    customer's receivable always got, and it is what a credit memo netted into
+    a returned payment needs (#242): the debit the supplier owes us is back on
+    their account, and the bank gives up what the memo had taken off.
     """
     side = item.get("AccountingDocumentItemType")
-    field, doc_type, bank, text = _REVERSAL.get(side, _REVERSAL[SUPPLIER_LINE])
-    amount = abs(money.of(item["AmountInTransactionCurrency"]))
+    field, doc_type, text = _REVERSAL.get(side, _REVERSAL[SUPPLIER_LINE])
+    signed = money.at(_signed(item))
+    amount = abs(signed)
     document, company, year = documents.post_journal_entry(ctx, {
         "CompanyCode": item["CompanyCode"],
         "AccountingDocumentType": doc_type,
@@ -991,8 +1114,8 @@ def _reopen(ctx, item: dict, line: dict, posting: str) -> dict:
         "HeaderText": "Return of %s" % item["AccountingDocument"],
         "ReferenceDocument": line.get("reference") or "",
     }, [
-        {"GLAccount": BANK_ACCOUNT, "Amount": bank * amount, "Text": "Bank"},
-        {field: item[field], "Amount": -bank * amount, "Text": text},
+        {"GLAccount": BANK_ACCOUNT, "Amount": -signed, "Text": "Bank"},
+        {field: item[field], "Amount": signed, "Text": text},
     ])
     _set_clearing(ctx, item, {
         "ClearingAccountingDocument": "",
@@ -1007,7 +1130,8 @@ def _reopen(ctx, item: dict, line: dict, posting: str) -> dict:
     # The reversal's own party line is not a new debt either.
     _self_clear(ctx, document, company, year, posting,
                 side if side in _REVERSAL else SUPPLIER_LINE)
-    return {"document": document, "amount": amount}
+    return {"document": document,
+            "amount": -amount if _credit_memo(item) else amount}
 
 
 def settlement_of(ctx, document: str) -> dict:
@@ -1060,7 +1184,11 @@ def settlement_of(ctx, document: str) -> dict:
     rows, total = [], Decimal("0")
     for item in settled:
         paid = lines.get(item["ClearingItem"])
-        amount = money.of((paid or item)["AmountInTransactionCurrency"])
+        # What the payment moved for it, with its side: an invoice it paid is
+        # a debit on the payment's supplier line, and a credit memo netted
+        # against it a credit, taken off (#242). Without a line of its own
+        # the item's side is the other way round: an invoice is a credit.
+        amount = _signed(paid) if paid else -_signed(item)
         total += amount
         rows.append({
             "invoice": item["AccountingDocument"],
@@ -1188,6 +1316,20 @@ def apply_statement(ctx, body: bytes, docnum: str = "") -> dict:
             # already claimed is tracked here instead.
             open_now = [item for item in _open_items(ctx.conn)
                         if _item_key(item) not in claimed]
+            # A line quoting a credit memo beside an invoice pays the
+            # difference and settles both (#242).
+            netted = _match_netting(ctx.conn, line, open_now)
+            if netted is not None:
+                if not netted["items"]:
+                    unprocessed.append((seq, {"LINE": line["line"],
+                                              "REASON": netted["reason"]}))
+                    continue
+                for item, reference in netted["items"]:
+                    claimed.add(_item_key(item))
+                    settling.append({"seq": seq, "line": line, "item": item,
+                                     "reference": reference,
+                                     "pays": _owed(item)})
+                continue
             # A supplier's credit memo is money they owe us (#242). Paying
             # one would post a second debit beside the first, so a payment
             # line is matched to invoices only, and one that names nothing
@@ -1225,6 +1367,27 @@ def apply_statement(ctx, body: bytes, docnum: str = "") -> dict:
                 candidates = [item for item in _open_items(ctx.conn, CUSTOMER_LINE)
                               if _item_key(item) not in claimed]
                 matched = _match_receipt(ctx.conn, line, candidates, posting)
+                if not matched["items"] and not _quoted_by(ctx.conn, line,
+                                                           candidates):
+                    # Or a supplier paying back a credit memo (#242): money
+                    # they owed us, which settles it. Matched as a payment is,
+                    # one item for the exact amount, and posted with them.
+                    memos = [item for item in _open_items(ctx.conn)
+                             if _credit_memo(item)
+                             and _item_key(item) not in claimed]
+                    if _quoted_by(ctx.conn, line, memos):
+                        refund = _match(ctx.conn, line, memos)
+                        if refund["item"] is None:
+                            unprocessed.append((seq, {
+                                "LINE": line["line"],
+                                "REASON": refund["reason"]}))
+                            continue
+                        claimed.add(_item_key(refund["item"]))
+                        settling.append({"seq": seq, "line": line,
+                                         "item": refund["item"],
+                                         "reference": refund["reference"],
+                                         "pays": _owed(refund["item"])})
+                        continue
                 if not matched["items"]:
                     unprocessed.append((seq, {"LINE": line["line"],
                                               "REASON": matched["reason"]}))
@@ -1271,7 +1434,26 @@ def apply_statement(ctx, body: bytes, docnum: str = "") -> dict:
     # whichever order those two lines are in; while clearing posted line by
     # line, a credit could only see a clearing made by a line above it.
     for seq, line in returning:
-        matched = _match(ctx.conn, line, _cleared_items(ctx.conn))
+        # A payment that netted a credit memo comes back whole, and both
+        # documents it settled are open again (#242).
+        netted = _match_netting(ctx.conn, line, _cleared_items(ctx.conn),
+                                together=True)
+        if netted is not None:
+            if not netted["items"]:
+                unprocessed.append((seq, {"LINE": line["line"],
+                                          "REASON": netted["reason"]}))
+                continue
+            for item, reference in netted["items"]:
+                posted = _reopen(ctx, item, line, posting)
+                reopened.append((seq, {
+                    "LINE": line["line"], "REFERENCE": reference,
+                    "ACCOUNTINGDOCUMENT": item["AccountingDocument"],
+                    "REVERSALDOCUMENT": posted["document"],
+                    "AMOUNT": str(posted["amount"]),
+                }))
+            continue
+        matched = _match(ctx.conn, line, [item for item in _cleared_items(ctx.conn)
+                                          if not _credit_memo(item)])
         if matched["item"] is None:
             unprocessed.append((seq, {"LINE": line["line"],
                                       "REASON": matched["reason"]}))

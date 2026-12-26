@@ -542,8 +542,9 @@ go by them. A negative total is still `51`,
 and so is any `BSART` other than `INVO` and `CRME`, which used to post as an
 invoice. A bank statement line that names only a credit memo is not paid against
 it: a payment does not pay money owed to us, and the line is reported with that
-reason. Paying the difference between an invoice and a credit memo in one
-payment is not done yet.
+reason. A line that names an invoice and a credit memo and pays the difference
+settles both, and so does a supplier paying a credit memo back; see "Posting a
+statement" below.
 
 The mock does not follow that page everywhere. SAP reads the vendor's
 own terms when `E1EDK18` is there and empty, and the mock has none to read. The
@@ -1129,6 +1130,27 @@ makes a remittance advice worth sending — the supplier sees one credit and has
 to be told which invoices it covers. Items that disagree on company code or
 currency cannot share a document, because its header carries one of each.
 
+**A credit memo is netted against the invoices it is paid with** ([#242](https://github.com/rseufert/mock-sap/issues/242)).
+A payment run pays a supplier their invoices less their credit memos, so a
+debit that quotes a credit memo beside an invoice is read as a set: the quoted
+items of one supplier whose invoices, less the credit memos, come to exactly the
+line. The bank names each document in its own `E1EDP02`, or in the note to
+payee. One payment document clears them all - a debit to the supplier for each
+invoice, a credit for each credit memo, and the bank for the difference - and
+`CLEARED` lists the credit memo with a negative amount. Any other amount clears
+nothing, and so do two sets that both fit; either way the reason names every
+item. A line that names only credit memos is still refused: a payment does not
+pay money the supplier owes us. When the net payment comes back (`RET`), every
+item it cleared is open again, the credit memo as the debit it was. And money
+arriving (`RCV`) that quotes a credit memo for its exact amount is the supplier
+paying it back: it clears the credit memo, with the bank debited. That refund
+coming back is not read: a `RET` finds only cleared invoices.
+
+Only netting reads every `E1EDP02` on a line. Any other line is read by its
+first, as before, so a debit for one invoice that names a second as well pays
+the first; paying two invoices in one line is
+[#271](https://github.com/rseufert/mock-sap/issues/271).
+
 **Everything else is left alone and listed.** A line that matches nothing, or
 matches a reference but not the amount, clears nothing and says why, naming both
 numbers. That is not a gap in the mock: it is the reconciliation gap a treasury
@@ -1164,7 +1186,9 @@ account credited one line per invoice, and that document's own customer lines
 cleared so the customer is not left looking as though they are owed money. It is
 listed under `CLEARED` like any other. The side and the kind decide which ledger
 a line can touch and the reference never does: money out never clears a
-receivable, and money arriving never clears a payable.
+receivable, and money arriving never clears a payable. A supplier's credit memo
+is the exception that proves it: it is money they owe us, so their paying it
+back is money arriving.
 
 **A part payment is refused, not posted.** SAP has two answers to a customer
 who pays less than the invoice - clear it and leave a residual item for the
@@ -1236,7 +1260,10 @@ deliberately short: it carries what the mock knows and nothing else, so there
 is no bank account on it — that is not in this mock's data, and inventing one
 would be output nothing wrote. The advice is dated by the payment's own posting
 date, so it cannot claim a settlement that has not happened, and a document
-that settled nothing is refused rather than advised.
+that settled nothing is refused rather than advised. A credit memo netted in
+the payment ([#242](https://github.com/rseufert/mock-sap/issues/242)) is a row
+of its own, written without the minus, because it is money towards the payer
+and is taken off: the rows still add up to what left the account.
 
 Two checks on the statement itself, reported separately because they are
 different failures:

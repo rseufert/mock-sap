@@ -1109,6 +1109,10 @@ def _money_out(amount) -> str:
     a credit on the supplier's account; the perspective flips in the
     conversion, not here.
     """
+    if amount < 0:
+        # Money towards the payer: a credit memo netted against an invoice
+        # (#242), which the advice takes off. No minus, so the rows still add up.
+        return money.text(-amount, money.CURRENCY_SCALE)
     return money.text(amount, money.CURRENCY_SCALE) + "-"
 
 
