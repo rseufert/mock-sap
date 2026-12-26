@@ -1198,6 +1198,12 @@ def settlement_of(ctx, document: str) -> dict:
         })
 
     bank = [row for row in lines.values() if not (row.get("Supplier") or "")]
+    if any(row.get("DebitCreditCode") == "S" for row in bank):
+        # Money into the bank: a supplier paying a credit memo back (#242).
+        # There is no payment of ours to tell them of (#272).
+        raise SapError(
+            "Accounting document %s is a refund the supplier paid us, not a "
+            "payment to advise" % paying, 400)
     credited = sum((money.of(row["AmountInTransactionCurrency"]) for row in bank),
                    Decimal("0"))
     if bank and credited != total:
