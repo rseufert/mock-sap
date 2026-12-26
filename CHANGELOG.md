@@ -13,6 +13,256 @@ Entries waiting for a release are one file each in
 cannot conflict. `tools/check_changelog.py --release X.Y.Z` assembles them
 into a dated section here.
 
+## [0.24.0] - 2026-12-26
+
+| Consumer | How it takes a release | Run against this release |
+| --- | --- | --- |
+| mock-acme | `test` extra floors on a minor, and a nightly job installs `main` | yes - its "Mocks' main" nightly ran against `6d77f33`, this release's code, every day from 2026-12-19 to 2026-12-24 and passed: 382 tests, 6 skipped, and its ACH payment run |
+| mock-films | pins an exact version, compares captured wire output byte for byte | measured, not re-pinned - it pins 0.23.0; re-capturing its three SAP scenarios against `6d77f33` adds the four `CashDiscount` fields to seven records and changes nothing else |
+
+This release teaches the mock to write SAP's codes as well as read them, and
+to post a supplier's credit memo. Mostly, though, it is the mock refusing
+things it used to accept and then get wrong. A posted document could be taken
+apart, added to or deleted through OData. A sales order could be created with
+no customer, and a purchase order deleted from under its invoices. A number
+that could not be read was posted as zero. A delivery or a BAPI could be left
+half written, and a statement note could clear the wrong invoice. Each of
+those answered as though it had worked. Each is now refused, by name.
+
+**What answers differently than 0.23.0, and may need a client to change:**
+
+- **A generated `INVOIC02` is written with SAP's codes** ([#210]). `E1EDS01`
+  `011` was the net and is now **the gross**.
+- **A sales order names its type, sales area and sold-to party** ([#245]). A
+  `POST` without any of them was `201` and is now `400`.
+- **A posted document is not changed, deleted or added to through OData**
+  ([#227], [#248]), **and a purchase order is not deleted** ([#249]). Each
+  was `204` or `201` and is now `405` or `400`.
+- **An inbound `INVOIC` with a `BSART` other than `INVO` or `CRME` is status
+  `51`** ([#242]). It posted as an invoice.
+- **A statement note clears only an invoice it names in full** ([#223]), so
+  `RE4711` no longer finds invoice `4711`.
+- **A number the mock cannot take is refused** ([#226], [#240], [#251],
+  [#260]), where it was posted as zero, rounded, or taken as it came.
+- **A `DELVRY` line with no quantity delivers what is open** ([#240]), where
+  it posted a delivery item of 0.000.
+- **Generating an `INVOIC` bills an order once** ([#228]), and a billing
+  document's tax is the sum of its items', so some move by a cent.
+- **A refused BAPI answers an `E` row in `RETURN`, not HTTP `400`** ([#225]),
+  and has written nothing. A client that checks the HTTP status sees `200`.
+- **A refused `DELVRY` delivers nothing** ([#224]), where one naming two
+  orders left the first delivered, **and a position named twice delivers
+  both** ([#226]), where it delivered the last quantity once.
+- **An inbound `INVOIC`'s payment terms are read differently** ([#215]). One
+  `E1EDK18` `QUALF` given twice with different values, or a discount below 0
+  or above 100 percent, posted and is now `51`. With only discount days, the
+  invoice is due after the longer of them, so 30 days and 14 is due in 30,
+  where it was 14. `TAGE` `0030` was refused and now posts as 30.
+- **A change stamp that moved since the read is `412`** ([#250]), where it
+  was `400` "read-only".
+- **XML with a DTD is refused** ([#233]): `400`, a SOAP fault, or
+  `invalid_grant` for a SAML assertion.
+
+Netting a credit memo against an invoice in one payment, the rest of #242, is
+not in this release.
+
+### Added
+
+- **A supplier's cash discounts are kept** ([#215]). `E1EDK18` `001` and `002`
+  were read, checked and dropped. They are now `CashDiscount1Days`,
+  `CashDiscount1Percent`, `CashDiscount2Days` and `CashDiscount2Percent` on
+  `A_SupplierInvoice` and on its open item in `A_OperationalAcctgDocItemCube`,
+  SAP's names for both. A file that states no terms gets its key's discount,
+  and every open item carries one, from its document or its key. A `POST` of
+  `A_SupplierInvoice` takes the four fields, `/_mock/open-items` sets them, and
+  a payment net of a discount is judged by the item's own first discount.
+  Days must be a whole number from 0 to 999 and a percentage from 0 to 100,
+  as in an `INVOIC`. Rows in a `--db` file made before the fields existed get
+  their key's discount when it is opened, rather than none. A `null`
+  discount sent to `/_mock/open-items` is one not given: with new terms the
+  key's discount applies, and sent alone it is `400` "Nothing to set".
+
+- **`A_SalesOrderItem` has `StorageLocation`** ([#222]). `API_SALES_ORDER_SRV`
+  publishes it (`Edm.String`, `MaxLength` 4), so a client that sends a storage
+  location per item no longer gets a 400 for an unknown property. It is stored,
+  returned on read and filterable, and a delivery made from the item takes it
+  in place of the default `1710`. `BAPI_SALESORDER_CREATEFROMDAT2` and
+  `BAPI_SALESORDER_CHANGE` take it as `STORE_LOC`.
+
+- **A supplier's credit memo can be posted** ([#242]). An `INVOIC` with
+  `E1EDK01` `BSART` `CRME` and a positive total, or a `POST` of
+  `A_SupplierInvoice` with `SupplierInvoiceIsCreditMemo` `X`, posts a debit on
+  the supplier's account (`DebitCreditCode` `S`) and credits the expense and the
+  tax. It keeps the terms and cash discounts it was given, and is due on its
+  baseline date, as SAP's payment run reads a credit memo that names no
+  invoice. A bank statement line that names only a credit memo is reported,
+  not paid against it. Netting a credit memo against an invoice in one
+  payment is still to come. **Stricter**: a `BSART` other
+  than `INVO` or `CRME` is now status `51`; it used to post as an invoice.
+
+### Changed
+
+- **A generated `INVOIC02` is written with SAP's codes** ([#210]). The total
+  with tax is `E1EDS01` `SUMID` `011`, and `010` and `205` are gone. The tax is
+  `E1EDK04` `MWSBT`, with its rate in `MSATZ`. The date of the bill is `E1EDK03`
+  `012`, where the order date was, and `026` is gone. The sales order is
+  `E1EDK02` `002` and `E1EDP02` `002`, where it was `001` and `VGBEL`; `001` is
+  the customer's purchase order, when the order has one. **A client that reads
+  the generated file by the old codes has to change**: the net it took from
+  `011` is now the gross.
+
+### Fixed
+
+- **Four faults in how an inbound `INVOIC`'s payment terms are read** ([#215]).
+  Days with zeros in front, `TAGE` `0030`, were refused and are now 30. With
+  only discount days, the invoice is due after the larger of the two: `001` of
+  30 days and `002` of 14 gave 14. One `QUALF` given twice with different values
+  took the first without a word, and a discount below zero or above 100 percent
+  was passed over; both are now status `51`, naming the field.
+
+- **A `--db` file from an older version gets the columns it lacks** ([#222]).
+  The mock adds them when it starts. Without that, a release that added a
+  property answered 500 to the first write to such a file.
+
+- **A statement line's note clears only an invoice it names in full** ([#223]).
+  A line with no structured reference was matched on an invoice number anywhere
+  in its note, so `Rent invoice 2026-12` cleared `2026-1` and left the invoice
+  that was paid open for the next payment run. The whole number is needed now,
+  across the bank's 70-character wrap as well. A note that names two open
+  invoices of one supplier, on a line for the amount of either, cleared the
+  first and now clears neither, with a reason naming both. **This clears less
+  than before:** a number with letters, digits or a hyphen against it, such as
+  `RE4711` or `RE-4711` for invoice `4711`, or two joined by a slash, is no
+  longer found.
+
+- **A `DELVRY` that ends in `51` has delivered nothing** ([#224]). One naming two
+  orders posted them one at a time, so a second it refused left the first
+  delivered, and the corrected document delivered that one twice. All its orders
+  are delivered now, or none. An inbound `INVOIC` or `FINSTA` that is refused
+  partway leaves nothing behind either.
+
+- **A BAPI that is refused has written nothing, and says so in `RETURN`**
+  ([#225]). A value too long for its field answered HTTP 400 and left the lines
+  before it posted: a journal entry that did not balance, or a delivery its order
+  knew nothing of. Every document is now written whole or not at all, and the
+  refusal is an `E` row. `BAPI_SALESORDER_CHANGE` also kept its other changes
+  when one item did not exist, and keeps none now.
+  `BAPI_OUTB_DELIVERY_CREATE_SLS` reads `10` and `000010` as one item and adds up
+  its lines, and `REQ_DATE_H` is read as `YYYYMMDD` as well.
+
+- **A number that cannot be read is refused, not posted as zero** ([#226]).
+  `AMT_DOCCUR` of `1,000.00` posted a journal entry for nothing and answered that
+  it was posted. A BAPI answers an `E` row now, naming the table, the row and the
+  field, and so it does for a quantity below zero. A `DELVRY` with such a
+  quantity ends in `51`.
+- **A `DELVRY` delivers all of its lines** ([#226]). A position named twice was
+  delivered once, for the last quantity, and one written `10` was passed over.
+  A position the order does not have is named in `APPLIED` beside those that
+  were delivered, where nothing was said of it before.
+
+- **A posted document is not changed or deleted through OData** ([#227]). A
+  `DELETE` of a supplier invoice left its payable open, a `PATCH` of its
+  amount, terms, party or accounting document left the open item as it was,
+  and a `PATCH` of a journal entry item's amount changed the payable. Now a
+  supplier invoice, its items, a billing document and a journal entry refuse a
+  `DELETE` with `405`; a billing document and a journal entry refuse any
+  update; and a supplier invoice takes only its payment block, payment run,
+  payment method and bank account, refusing the rest with `400`. `$metadata`
+  declares each, and the service refuses whatever `$metadata` declares not
+  allowed, so a V4 `Product` is no longer deleted. A `$links` write is held to
+  the same rules as the update it amounts to.
+
+- **Generating an `INVOIC` bills an order once, and a billing document's tax
+  is its items' taxes** ([#228]). Each `POST /sap/bc/idoc/generate` with
+  `INVOIC` made another billing document and another receivable for the same
+  order; now the order's existing billing document is rendered again. The
+  header's tax was rounded once on the net total while each item rounded its
+  own, and some documents, seeded and generated, were a cent apart; the
+  header's tax is now the sum of the items'.
+
+- **`HEAD` is answered as `GET` is, without the body** ([#229]). Every `HEAD`
+  was `405`, though `OPTIONS` listed it, and a CSRF token could not be fetched
+  with it. SAP's Cloud SDK for JavaScript fetches its token with `HEAD` unless
+  told otherwise. A fault rule still matches the method the client sent, and
+  a `GET` rule covers `HEAD` as well.
+
+- **Input the mock could not read is a 400 that names it, not a 500**
+  ([#230]). A body of the wrong shape on the IDoc routes, the V4 JSON
+  `$batch` or a posting route's items; a multipart boundary that is not
+  ASCII; a `$top`, `$skip`, `top(...)` or `limit` past 9223372036854775807;
+  a `seed` of `1e999`; `OPTIONS` that are not a condition; and a `$filter`
+  nested 1200 deep each answered "Unexpected mock failure". A `$filter`
+  number past an integer is now compared, as a decimal column is, and a
+  structured property such as GWSAMPLE's `Address` can be read on its own or
+  field by field. (A `/Date(...)/` or an integer too large for its property
+  is #260's.)
+
+- **XML with a DTD is refused, and nothing in it is expanded** ([#233]). An
+  IDoc, a bank statement, a SOAP request or a SAML assertion could declare its
+  own entities, and the mock expanded them, so a small request could become a
+  very large one. All four are now read in one place, which refuses a DTD in
+  any encoding: `400`, a SOAP fault, or `invalid_grant` for the assertion.
+
+- **Four numbers a BAPI or a `DELVRY` took, or answered 500 for** ([#240]).
+  An amount too large for any ABAP field, such as `AMT_DOCCUR` `1e40`, is an
+  `E` row in `RETURN`, not HTTP 500. `MAXROWS`, `ROWCOUNT` and `ROWSKIPS` are
+  whole numbers that are not negative, and `PRICE_UNIT` `0` is refused. **A
+  `DELVRY` line with no quantity, or `0`, now delivers what is open**, as
+  `BAPI_OUTB_DELIVERY_CREATE_SLS` reads the same line; it was a delivery
+  item of 0.000 posted as 53, and with nothing open it is 51. This follows
+  the BAPI: no source was found for what SAP's own inbound `DELVRY` does.
+
+- **A sales order names its type, sales area and sold-to party** ([#245]). A
+  `POST` of `{}` to `A_SalesOrder` created an order with none of them. Now
+  one that leaves out, or sends empty, any of `SalesOrderType`,
+  `SalesOrganization`, `DistributionChannel`, `OrganizationDivision` or
+  `SoldToParty` is `400`, naming them. **A client that relied on the mock
+  filling them in has to send them.** No source lists what SAP's API
+  requires; this is what its order entry cannot do without.
+
+- **A line is not added to a posted document through OData** ([#248]). #227
+  stopped a posted document being changed or deleted, but a `POST` still
+  reached one: a journal entry item added to an invoice's accounting document
+  left it out of balance with the payable unchanged, and an invoice item left
+  the items no longer adding up to the net. Now a `POST` of a journal entry or
+  its item, a billing document or its item, a supplier invoice item or a
+  material document item is `405`, to the set or through its document, and
+  `$metadata` says `sap:creatable="false"` for each. A supplier invoice or a
+  goods receipt still posts with its items in one deep insert. **A client that
+  created any of these on their own has to post the document instead.**
+
+- **A purchase order is not deleted through OData** ([#249]). A `DELETE` of
+  `A_PurchaseOrder` removed it, whatever invoices and goods receipts referred
+  to it. Now a `DELETE` of a purchase order or its item is `405`, in V2 and
+  V4, and `$metadata` says so. SAP does not physically delete one either
+  (KBA 3773492).
+
+- **An entity read and sent back whole can be written** ([#250]). A read-only
+  property sent at the value it already has, compared as stored, is now let
+  through, so a `PUT`, `PATCH` or `MERGE` of everything a client read with one
+  field changed is taken; one sent with a different value is still `400`. A
+  link the read did not expand (`__deferred`) is no longer taken as a deep
+  update (`501`), and the V4 control information a read carries
+  (`@odata.context`, `@odata.etag`, `@odata.id`, a property's `@odata.type`)
+  is passed over. Any other `@odata.` key is refused, `@odata.bind` as not
+  supported. A `LastChangeDate` that moved since the read is `412`, saying so,
+  rather than "read-only", and names the stored stamp in the form the request
+  used: `/Date(...)/` beside `/Date(...)/`, or ISO beside ISO. One that is not
+  a date, such as `"yesterday"` or `5`, is `400` "Invalid value", and `null`
+  is `400` read-only ([#258]). GWSAMPLE's `ChangedAt` is read the same way.
+
+- **A supplier invoice posted through OData takes `NetPaymentDays` from 0 to
+  999 only** ([#251]). `-5` posted a payable due five days before its baseline
+  date. It is now `400`, naming the field, as an inbound `INVOIC`'s `TAGE`
+  and the cash discount days already were.
+
+- **A whole-number property takes only a whole number in its type's range**
+  ([#260], and two items of [#230]). `1.5` was stored as `1`, and `true` and
+  `false` as `1` and `0`. A number past the type's width, such as
+  `NetPaymentDays` `99999999999`, and a `/Date(...)/` before year 1 or after
+  9999, were a `500`. Each is now `400` "Invalid value", naming the property.
+  `30.0` is still `30`.
+
 ## [0.23.0] - 2026-12-14
 
 | Consumer | How it takes a release | Run against this release |
@@ -1752,7 +2002,27 @@ First release.
 [#210]: https://github.com/rseufert/mock-sap/issues/210
 [#215]: https://github.com/rseufert/mock-sap/issues/215
 [#217]: https://github.com/rseufert/mock-sap/issues/217
-[Unreleased]: https://github.com/rseufert/mock-sap/compare/v0.23.0...HEAD
+[#222]: https://github.com/rseufert/mock-sap/issues/222
+[#223]: https://github.com/rseufert/mock-sap/issues/223
+[#224]: https://github.com/rseufert/mock-sap/issues/224
+[#225]: https://github.com/rseufert/mock-sap/issues/225
+[#226]: https://github.com/rseufert/mock-sap/issues/226
+[#227]: https://github.com/rseufert/mock-sap/issues/227
+[#228]: https://github.com/rseufert/mock-sap/issues/228
+[#229]: https://github.com/rseufert/mock-sap/issues/229
+[#230]: https://github.com/rseufert/mock-sap/issues/230
+[#233]: https://github.com/rseufert/mock-sap/issues/233
+[#240]: https://github.com/rseufert/mock-sap/issues/240
+[#242]: https://github.com/rseufert/mock-sap/issues/242
+[#245]: https://github.com/rseufert/mock-sap/issues/245
+[#248]: https://github.com/rseufert/mock-sap/issues/248
+[#249]: https://github.com/rseufert/mock-sap/issues/249
+[#250]: https://github.com/rseufert/mock-sap/issues/250
+[#251]: https://github.com/rseufert/mock-sap/issues/251
+[#258]: https://github.com/rseufert/mock-sap/issues/258
+[#260]: https://github.com/rseufert/mock-sap/issues/260
+[Unreleased]: https://github.com/rseufert/mock-sap/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/rseufert/mock-sap/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/rseufert/mock-sap/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/rseufert/mock-sap/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/rseufert/mock-sap/compare/v0.20.0...v0.21.0
